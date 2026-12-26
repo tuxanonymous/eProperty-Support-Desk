@@ -1,0 +1,23 @@
+# .NET
+bin/
+obj/
+publish/
+dist/
+*.user
+*.suo
+.vs/
+appsettings.Production.json
+appsettings.Development.json
+
+# Node / Frontend
+node_modules/
+frontend/dist/
+backend/src/Api/wwwroot/
+*.local
+
+# Runtime
+data/
+uploads/
+logs/
+*.log
+*.zip
