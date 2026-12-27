@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { NavLink, Route, Routes, useLocation } from 'react-router-dom'
-import { Building2, Kanban, LogOut, Menu, PanelLeftClose, PanelLeftOpen, SlidersHorizontal, Users, X } from 'lucide-react'
+import { NavLink, Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
+import { Building2, ChevronDown, ChevronRight, Columns3, Flag, Kanban, LogOut, Mail, Menu, PanelLeftClose, PanelLeftOpen, ScrollText, SlidersHorizontal, Tag, Users, X } from 'lucide-react'
 import { BrandMonogram } from '@/shared/components/BrandMonogram'
 import type { AuthUser } from './types'
 import LoginPage from './pages/LoginPage'
@@ -9,19 +9,27 @@ import BoardPage from './pages/BoardPage'
 import ClientsPage from './pages/ClientsPage'
 import UsersPage from './pages/UsersPage'
 import ConfigPage from './pages/ConfigPage'
+import LogsPage from './pages/LogsPage'
 
 const PAGE_TITLES: Record<string, { title: string; subtitle: string }> = {
-  '/': { title: 'Ticket Board', subtitle: 'Kelola issue client, drag-and-drop antar kolom, dan assignment tim' },
-  '/clients': { title: 'Master Client', subtitle: 'Kelola daftar client dan status langganan' },
-  '/users': { title: 'Manajemen User', subtitle: 'Kelola akun Support, Developer, Admin, dan Client Portal' },
+  '/': { title: 'Ticket Board', subtitle: 'Kelola issue project, drag-and-drop antar kolom, dan assignment tim' },
+  '/clients': { title: 'Master Project', subtitle: 'Kelola daftar project, multi-PIC, dan status langganan' },
+  '/users': { title: 'Manajemen User', subtitle: 'Kelola akun Internal eProperty, user per Project, dan Role RBAC' },
   '/config': { title: 'Konfigurasi Sistem', subtitle: 'Atur kolom board, prioritas SLA, dan kategori secara dinamis' },
+  '/config/stages': { title: 'Konfigurasi · Kolom Kanban', subtitle: 'Atur alur kolom Kanban, deskripsi fungsi, dan interval follow-up' },
+  '/config/priorities': { title: 'Konfigurasi · Prioritas & SLA', subtitle: 'Atur tingkat prioritas dan target SLA penanganan tiket' },
+  '/config/categories': { title: 'Konfigurasi · Kategori & Upload', subtitle: 'Atur kategori/modul issue dan batas ukuran file lampiran & video' },
+  '/config/notifications': { title: 'Konfigurasi · Email & WhatsApp', subtitle: 'Atur server SMTP Email dan WhatsApp Gateway untuk pengiriman notifikasi & report' },
+  '/logs': { title: 'Log Aktivitas', subtitle: 'Pantau riwayat pengiriman Email, WhatsApp, login, perubahan tiket, dan konfigurasi' },
 }
 
 export default function App() {
   const qc = useQueryClient()
   const location = useLocation()
+  const navigate = useNavigate()
   const [collapsed, setCollapsed] = useState(false)
   const [mobileOpen, setMobileOpen] = useState(false)
+  const [configOpen, setConfigOpen] = useState(true)
 
   const { data: user, isLoading } = useQuery<AuthUser | null>({
     queryKey: ['auth-me'],
@@ -45,17 +53,27 @@ export default function App() {
 
   if (!user) return <LoginPage />
 
-  const isClient = user.role === 'Client'
-  const isAdmin = user.role === 'Admin'
+  const isClient = user.isClientScope
+  const hasPerm = (p: string) => user.permissions?.includes(p) ?? false
+  const canClients = !isClient && (hasPerm('client.view') || hasPerm('client.manage'))
+  const canUsersOrRoles = hasPerm('user.manage') || hasPerm('role.manage')
+  const canConfig = hasPerm('config.manage')
+  const canLogs = hasPerm('log.view') || canConfig
 
   const navItems = [
     { to: '/', label: isClient ? 'Tiket Saya' : 'Ticket Board', icon: Kanban, end: true },
-    ...(!isClient ? [{ to: '/clients', label: 'Master Client', icon: Building2, end: false }] : []),
-    ...(isAdmin ? [
-      { to: '/users', label: 'Manajemen User', icon: Users, end: false },
-      { to: '/config', label: 'Konfigurasi', icon: SlidersHorizontal, end: false },
-    ] : []),
+    ...(canClients ? [{ to: '/clients', label: 'Master Project', icon: Building2, end: false }] : []),
+    ...(canUsersOrRoles ? [{ to: '/users', label: 'Manajemen User', icon: Users, end: false }] : []),
+    ...(canLogs ? [{ to: '/logs', label: 'Log Aktivitas', icon: ScrollText, end: false }] : []),
   ]
+
+  const configSubItems = [
+    { to: '/config/stages', label: 'Kolom Kanban', icon: Columns3 },
+    { to: '/config/priorities', label: 'Prioritas & SLA', icon: Flag },
+    { to: '/config/categories', label: 'Kategori & Upload', icon: Tag },
+    { to: '/config/notifications', label: 'Email & WhatsApp', icon: Mail },
+  ]
+  const isConfigActive = location.pathname.startsWith('/config')
 
   const meta = PAGE_TITLES[location.pathname] ?? PAGE_TITLES['/']
 
@@ -99,6 +117,56 @@ export default function App() {
             </NavLink>
           )
         })}
+
+        {canConfig && (
+          <div className="space-y-1">
+            <button
+              type="button"
+              onClick={() => {
+                if (collapsed && !isMobile) {
+                  navigate('/config/stages')
+                } else {
+                  setConfigOpen((v) => !v)
+                }
+              }}
+              title={collapsed && !isMobile ? 'Konfigurasi' : undefined}
+              className={`flex w-full cursor-pointer items-center justify-between rounded-xl px-3 py-2.5 text-[13px] font-medium transition-colors ${
+                isConfigActive ? 'bg-[var(--primary)]/90 text-white shadow-sm' : 'text-[var(--brand-soft-text)] hover:bg-white/10 hover:text-white'
+              } ${collapsed && !isMobile ? 'justify-center px-2' : ''}`}
+            >
+              <span className="flex items-center gap-3 min-w-0">
+                <SlidersHorizontal className="h-4 w-4 shrink-0" />
+                {(!collapsed || isMobile) && <span className="truncate">Konfigurasi</span>}
+              </span>
+              {(!collapsed || isMobile) && (
+                configOpen ? <ChevronDown className="h-3.5 w-3.5 shrink-0 opacity-80" /> : <ChevronRight className="h-3.5 w-3.5 shrink-0 opacity-80" />
+              )}
+            </button>
+
+            {configOpen && (!collapsed || isMobile) && (
+              <div className="ml-3 space-y-0.5 border-l border-white/10 pl-2.5">
+                {configSubItems.map((sub) => {
+                  const SubIcon = sub.icon
+                  return (
+                    <NavLink
+                      key={sub.to}
+                      to={sub.to}
+                      onClick={() => setMobileOpen(false)}
+                      className={({ isActive }) =>
+                        `flex items-center gap-2.5 rounded-lg px-2.5 py-2 text-xs font-medium transition-colors cursor-pointer ${
+                          isActive ? 'bg-white/15 text-white' : 'text-slate-300 hover:bg-white/10 hover:text-white'
+                        }`
+                      }
+                    >
+                      <SubIcon className="h-3.5 w-3.5 shrink-0" />
+                      <span className="truncate">{sub.label}</span>
+                    </NavLink>
+                  )
+                })}
+              </div>
+            )}
+          </div>
+        )}
       </nav>
 
       <div className="border-t border-white/10 bg-[var(--brand-dark-subtle)] px-4 py-3 text-xs">
@@ -158,9 +226,18 @@ export default function App() {
           <div className="mx-auto max-w-[1400px]">
             <Routes>
               <Route path="/" element={<BoardPage user={user} />} />
-              {!isClient && <Route path="/clients" element={<ClientsPage />} />}
-              {isAdmin && <Route path="/users" element={<UsersPage />} />}
-              {isAdmin && <Route path="/config" element={<ConfigPage />} />}
+              {canClients && <Route path="/clients" element={<ClientsPage />} />}
+              {canUsersOrRoles && <Route path="/users" element={<UsersPage user={user} />} />}
+              {canLogs && <Route path="/logs" element={<LogsPage canClear={canConfig} />} />}
+              {canConfig && (
+                <>
+                  <Route path="/config" element={<Navigate to="/config/stages" replace />} />
+                  <Route path="/config/stages" element={<ConfigPage section="stages" />} />
+                  <Route path="/config/priorities" element={<ConfigPage section="priorities" />} />
+                  <Route path="/config/categories" element={<ConfigPage section="categories" />} />
+                  <Route path="/config/notifications" element={<ConfigPage section="notifications" />} />
+                </>
+              )}
             </Routes>
           </div>
         </main>

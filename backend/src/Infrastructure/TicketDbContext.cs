@@ -8,6 +8,7 @@ public sealed class TicketDbContext : DbContext
     public TicketDbContext(DbContextOptions<TicketDbContext> options) : base(options) { }
 
     public DbSet<UserAccount> Users => Set<UserAccount>();
+    public DbSet<RoleConfig> Roles => Set<RoleConfig>();
     public DbSet<ClientOrg> Clients => Set<ClientOrg>();
     public DbSet<BoardStage> BoardStages => Set<BoardStage>();
     public DbSet<PriorityConfig> Priorities => Set<PriorityConfig>();
@@ -16,6 +17,9 @@ public sealed class TicketDbContext : DbContext
     public DbSet<TicketChecklistItem> Checklists => Set<TicketChecklistItem>();
     public DbSet<TicketComment> Comments => Set<TicketComment>();
     public DbSet<TicketActivity> Activities => Set<TicketActivity>();
+    public DbSet<TicketAttachment> Attachments => Set<TicketAttachment>();
+    public DbSet<SystemSetting> SystemSettings => Set<SystemSetting>();
+    public DbSet<SystemLog> SystemLogs => Set<SystemLog>();
 
     protected override void OnModelCreating(ModelBuilder b)
     {
@@ -28,6 +32,16 @@ public sealed class TicketDbContext : DbContext
             e.Property(x => x.FullName).HasMaxLength(150);
             e.Property(x => x.Email).HasMaxLength(150);
             e.Property(x => x.Role).HasMaxLength(30).IsRequired();
+            e.HasQueryFilter(x => !x.IsDeleted);
+        });
+
+        b.Entity<RoleConfig>(e =>
+        {
+            e.ToTable("Roles", "sso");
+            e.HasKey(x => x.Id);
+            e.HasIndex(x => x.Name).IsUnique().HasFilter("[IsDeleted] = 0");
+            e.Property(x => x.Name).HasMaxLength(40).IsRequired();
+            e.Property(x => x.Description).HasMaxLength(200);
             e.HasQueryFilter(x => !x.IsDeleted);
         });
 
@@ -77,6 +91,7 @@ public sealed class TicketDbContext : DbContext
             e.HasIndex(x => x.TicketKey).IsUnique();
             e.HasIndex(x => new { x.StageId, x.Position });
             e.HasIndex(x => x.ClientId);
+            e.HasIndex(x => x.IsArchived);
             e.Property(x => x.TicketKey).HasMaxLength(30).IsRequired();
             e.Property(x => x.Title).HasMaxLength(300).IsRequired();
             e.HasOne<ClientOrg>().WithMany().HasForeignKey(x => x.ClientId).OnDelete(DeleteBehavior.Restrict);
@@ -110,6 +125,38 @@ public sealed class TicketDbContext : DbContext
             e.HasKey(x => x.Id);
             e.HasIndex(x => x.TicketId);
             e.HasOne<Ticket>().WithMany().HasForeignKey(x => x.TicketId).OnDelete(DeleteBehavior.Cascade);
+        });
+
+        b.Entity<TicketAttachment>(e =>
+        {
+            e.ToTable("TicketAttachments", "ticketing");
+            e.HasKey(x => x.Id);
+            e.HasIndex(x => x.TicketId);
+            e.HasIndex(x => x.Sha256);
+            e.Property(x => x.FileName).HasMaxLength(260).IsRequired();
+            e.Property(x => x.ContentType).HasMaxLength(120);
+            e.Property(x => x.Sha256).HasMaxLength(64);
+            e.Property(x => x.StoragePath).HasMaxLength(300);
+            e.HasOne<Ticket>().WithMany().HasForeignKey(x => x.TicketId).OnDelete(DeleteBehavior.Cascade);
+            e.HasQueryFilter(x => !x.IsDeleted);
+        });
+
+        b.Entity<SystemSetting>(e =>
+        {
+            e.ToTable("SystemSettings", "config");
+            e.HasKey(x => x.Key);
+            e.Property(x => x.Key).HasMaxLength(80);
+        });
+
+        b.Entity<SystemLog>(e =>
+        {
+            e.ToTable("SystemLogs", "config");
+            e.HasKey(x => x.Id);
+            e.HasIndex(x => x.CreatedAtUtc);
+            e.Property(x => x.Category).HasMaxLength(40);
+            e.Property(x => x.Level).HasMaxLength(20);
+            e.Property(x => x.ActorName).HasMaxLength(150);
+            e.Property(x => x.Target).HasMaxLength(200);
         });
     }
 }

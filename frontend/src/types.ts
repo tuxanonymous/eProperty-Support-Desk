@@ -3,18 +3,38 @@ export interface AuthUser {
   username: string
   fullName: string
   email: string
-  role: 'Admin' | 'Support' | 'Developer' | 'Client'
+  role: string
+  isClientScope: boolean
+  permissions: string[]
   clientId?: string
   clientName?: string
+}
+
+export interface PermissionDef {
+  key: string
+  group: string
+  label: string
+}
+
+export interface RoleConfig {
+  id: string
+  name: string
+  description: string
+  isSystem: boolean
+  isClientScope: boolean
+  permissions: string[]
+  userCount?: number
 }
 
 export interface BoardStage {
   id: string
   name: string
+  description: string
   colorHex: string
   sortOrder: number
   isDefaultInbox: boolean
   isClosedStage: boolean
+  isWaitingClientStage: boolean
 }
 
 export interface PriorityConfig {
@@ -43,6 +63,9 @@ export interface BoardConfig {
   priorities: PriorityConfig[]
   categories: CategoryConfig[]
   assignees: AssigneeOption[]
+  followUpIntervalHours?: number
+  maxAttachmentSizeMb?: number
+  maxVideoSizeMb?: number
 }
 
 export interface TicketCard {
@@ -54,6 +77,12 @@ export interface TicketCard {
   stageName: string
   stageColor: string
   isClosed: boolean
+  isWaitingClient?: boolean
+  waitingSinceUtc?: string
+  followUpStep?: number
+  waitingReason?: string
+  followUpBadge?: string
+  isFollowUpDue?: boolean
   priorityId: string
   priorityName: string
   priorityColor: string
@@ -70,6 +99,19 @@ export interface TicketCard {
   checklistTotal: number
   checklistDone: number
   commentCount: number
+  attachmentCount: number
+  isArchived?: boolean
+  archivedAtUtc?: string
+  archivedByName?: string
+  archiveReason?: string
+}
+
+export interface ProjectPic {
+  name: string
+  role: string
+  email: string
+  whatsApp: string
+  isPrimary: boolean
 }
 
 export interface ClientOrg {
@@ -78,5 +120,7 @@ export interface ClientOrg {
   name: string
   contactPerson: string
   contactEmail: string
+  contactWhatsApp: string
   isActive: boolean
+  pics?: ProjectPic[]
 }

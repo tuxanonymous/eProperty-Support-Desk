@@ -75,9 +75,7 @@ export default function LoginPage() {
         </form>
 
         <div className="mt-5 space-y-1 rounded-xl border border-[var(--border)] bg-[var(--surface)] p-3 text-[11px] text-[var(--muted-foreground)]">
-          <div><strong>Admin:</strong> <code>admin</code> / <code>Admin@123!</code></div>
-          <div><strong>Support / Dev:</strong> <code>budi</code> / <code>Support@123!</code> · <code>sari</code> / <code>Dev@123!</code></div>
-          <div><strong>Client Portal:</strong> <code>client</code> / <code>Client@123!</code></div>
+          <div><strong>Super User:</strong> <code>tuxdev</code> / <code>Admin@123!</code></div>
         </div>
       </div>
     </div>

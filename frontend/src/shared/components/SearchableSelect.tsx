@@ -34,7 +34,7 @@ interface PopoverCoords {
 
 function computePopoverCoords(trigger: HTMLElement): PopoverCoords {
   const rect = trigger.getBoundingClientRect()
-  const width = Math.min(Math.max(rect.width, 220), window.innerWidth - 24)
+  const width = Math.min(Math.max(rect.width, 300), window.innerWidth - 24)
   const left = Math.min(rect.left, Math.max(12, window.innerWidth - width - 12))
   const spaceBelow = window.innerHeight - rect.bottom
   const spaceAbove = rect.top
@@ -212,7 +212,7 @@ export function SearchableSelect({
         <span className="flex min-w-0 items-center gap-2">
           {selectedOption ? (
             <>
-              <span className="truncate font-medium text-slate-900">{selectedOption.label}</span>
+              <span className="whitespace-normal break-words text-left font-medium leading-snug text-slate-900">{selectedOption.label}</span>
               {selectedOption.badge && (
                 <span className="shrink-0 rounded-md bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-slate-700">
                   {selectedOption.badge}
@@ -309,7 +309,7 @@ export function SearchableSelect({
                     >
                       <span className="min-w-0 flex-1">
                         <span className="flex items-center gap-2">
-                          <span className="truncate text-xs font-semibold">{opt.label}</span>
+                          <span className="whitespace-normal break-words text-xs font-semibold leading-snug">{opt.label}</span>
                           {opt.badge && (
                             <span
                               className={`shrink-0 rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold ${

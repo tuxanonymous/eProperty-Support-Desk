@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
 using TicketDesk.Domain;
@@ -10,16 +11,78 @@ public static class DbSeeder
     {
         await db.Database.EnsureCreatedAsync();
 
+        if (!await db.Roles.AnyAsync())
+        {
+            var defaultRoles = new List<RoleConfig>
+            {
+                new()
+                {
+                    Name = "Super User",
+                    Description = "Akses penuh ke seluruh fitur, RBAC, konfigurasi, dan hapus permanen",
+                    IsSystem = true,
+                    IsClientScope = false,
+                    PermissionsJson = JsonSerializer.Serialize(PermissionCatalog.AllKeys)
+                },
+                new()
+                {
+                    Name = "Support",
+                    Description = "Tim Support: kelola tiket, assignment, arsip, dan master project",
+                    IsSystem = true,
+                    IsClientScope = false,
+                    PermissionsJson = JsonSerializer.Serialize(new[]
+                    {
+                        "ticket.create", "ticket.edit", "ticket.move", "ticket.assign",
+                        "ticket.internal_note", "ticket.archive", "ticket.attachment_delete",
+                        "client.view", "client.manage"
+                    })
+                },
+                new()
+                {
+                    Name = "Developer",
+                    Description = "Tim Programmer : proses tiket, catatan internal, dan arsip",
+                    IsSystem = true,
+                    IsClientScope = false,
+                    PermissionsJson = JsonSerializer.Serialize(new[]
+                    {
+                        "ticket.edit", "ticket.move", "ticket.internal_note"
+                    })
+                },
+                new()
+                {
+                    Name = "QA",
+                    Description = "Tim QA : proses tiket, catatan internal, dan arsip",
+                    IsSystem = false,
+                    IsClientScope = false,
+                    PermissionsJson = JsonSerializer.Serialize(new[]
+                    {
+                        "ticket.edit", "ticket.move", "ticket.internal_note"
+                    })
+                },
+                new()
+                {
+                    Name = "Client",
+                    Description = "Portal Client: hanya melihat dan membuat tiket untuk perusahaannya",
+                    IsSystem = true,
+                    IsClientScope = true,
+                    PermissionsJson = JsonSerializer.Serialize(new[] { "ticket.create", "ticket.edit" })
+                }
+            };
+            await db.Roles.AddRangeAsync(defaultRoles);
+            await db.SaveChangesAsync();
+        }
+
         if (await db.BoardStages.AnyAsync()) return;
 
         var stages = new List<BoardStage>
         {
-            new() { Name = "Inbox", ColorHex = "#64748b", SortOrder = 1, IsDefaultInbox = true },
-            new() { Name = "Analisa & Triage", ColorHex = "#0ea5e9", SortOrder = 2 },
-            new() { Name = "In Progress", ColorHex = "#2563eb", SortOrder = 3 },
-            new() { Name = "Testing / QA", ColorHex = "#d97706", SortOrder = 4 },
-            new() { Name = "Waiting Client", ColorHex = "#7c3aed", SortOrder = 5 },
-            new() { Name = "Done", ColorHex = "#16a34a", SortOrder = 6, IsClosedStage = true },
+            new() { Name = "Inbox", Description = "Tiket baru dari Client atau Support yang belum dianalisa dan belum memiliki PIC.", ColorHex = "#64748b", SortOrder = 1, IsDefaultInbox = true },
+            new() { Name = "Analisa & To Do", Description = "Sudah dianalisa/di-assign ke PIC sebagai antrean siap dikerjakan (belum masuk In Progress).", ColorHex = "#0ea5e9", SortOrder = 2 },
+            new() { Name = "In Progress", Description = "Tiket yang benar-benar sedang aktif dikerjakan oleh PIC saat ini.", ColorHex = "#2563eb", SortOrder = 3 },
+            new() { Name = "Testing / QA", Description = "Perbaikan selesai oleh programmer, sedang diuji oleh Tester di local/server Dev.", ColorHex = "#d97706", SortOrder = 4 },
+            new() { Name = "Siap Release", Description = "Sudah lolos QA (OK) dan siap dinaikkan ke server Production oleh programmer.", ColorHex = "#0d9488", SortOrder = 5 },
+            new() { Name = "Waiting Client", Description = "Menunggu konfirmasi client (timer FU 1 → FU 2 → Closing Notice per 24j) atau konfirmasi pasca-release Production (Notify WA/Email → 24j → Close Email).", ColorHex = "#7c3aed", SortOrder = 6, IsWaitingClientStage = true },
+            new() { Name = "Close Email", Description = "Tahap final: email konfirmasi selesai & naik Production sudah dikirim ke client.", ColorHex = "#16a34a", SortOrder = 7, IsClosedStage = true },
+            new() { Name = "Canceled", Description = "Tiket dibatalkan, duplikat, atau bukan issue agar tidak tercampur dengan Close Email.", ColorHex = "#dc2626", SortOrder = 8, IsClosedStage = true },
         };
 
         var priorities = new List<PriorityConfig>
@@ -32,109 +95,39 @@ public static class DbSeeder
 
         var categories = new List<CategoryConfig>
         {
+            new() { Name = "Security", ColorHex = "#475569" },
+            new() { Name = "General Ledger", ColorHex = "#7c3aed" },
+            new() { Name = "Customer Center", ColorHex = "#2563eb" },
+            new() { Name = "Supplier Center", ColorHex = "#0284c7" },
+            new() { Name = "Human Resource", ColorHex = "#db2777" },
+            new() { Name = "Cash Book", ColorHex = "#059669" },
+            new() { Name = "Acc. Receivable", ColorHex = "#16a34a" },
+            new() { Name = "Acc. Payable", ColorHex = "#ea580c" },
+            new() { Name = "Inventory", ColorHex = "#ca8a04" },
+            new() { Name = "Purchasing", ColorHex = "#9333ea" },
+            new() { Name = "Budget Control", ColorHex = "#0d9488" },
+            new() { Name = "Tenancy", ColorHex = "#4f46e5" },
+            new() { Name = "Building Maintenance", ColorHex = "#b45309" },
+            new() { Name = "Unit Center", ColorHex = "#0369a1" },
+            new() { Name = "Asset Control", ColorHex = "#be123c" },
             new() { Name = "Billing & Invoice", ColorHex = "#2563eb" },
             new() { Name = "Accounting", ColorHex = "#0d9488" },
-            new() { Name = "Portal Tenant", ColorHex = "#7c3aed" },
             new() { Name = "Server & Infrastruktur", ColorHex = "#dc2626" },
             new() { Name = "Permintaan Fitur", ColorHex = "#d97706" },
-        };
-
-        var clients = new List<ClientOrg>
-        {
-            new() { Code = "CL-01", Name = "PT Properti Nusantara", ContactPerson = "Rina", ContactEmail = "rina@propnusantara.co.id" },
-            new() { Code = "CL-02", Name = "PT Graha Sejahtera", ContactPerson = "Hendra", ContactEmail = "hendra@grahasejahtera.id" },
         };
 
         await db.BoardStages.AddRangeAsync(stages);
         await db.Priorities.AddRangeAsync(priorities);
         await db.Categories.AddRangeAsync(categories);
-        await db.Clients.AddRangeAsync(clients);
-        await db.SaveChangesAsync();
-
-        var admin = new UserAccount { Username = "admin", FullName = "Admin Support", Email = "admin@eproperty.id", Role = "Admin" };
-        admin.PasswordHash = hasher.HashPassword(admin, "Admin@123!");
-
-        var support = new UserAccount { Username = "budi", FullName = "Budi Santoso", Email = "budi@eproperty.id", Role = "Support" };
-        support.PasswordHash = hasher.HashPassword(support, "Support@123!");
-
-        var dev = new UserAccount { Username = "sari", FullName = "Sari Wijaya", Email = "sari@eproperty.id", Role = "Developer" };
-        dev.PasswordHash = hasher.HashPassword(dev, "Dev@123!");
-
-        var clientUser = new UserAccount
-        {
-            Username = "client",
-            FullName = "Rina (PT Properti Nusantara)",
-            Email = "rina@propnusantara.co.id",
-            Role = "Client",
-            ClientId = clients[0].Id
-        };
-        clientUser.PasswordHash = hasher.HashPassword(clientUser, "Client@123!");
-
-        await db.Users.AddRangeAsync(admin, support, dev, clientUser);
-        await db.SaveChangesAsync();
-
-        var t1 = new Ticket
-        {
-            TicketKey = "TCK-0001",
-            ClientId = clients[0].Id,
-            StageId = stages[2].Id, // In Progress
-            PriorityId = priorities[1].Id, // High
-            CategoryId = categories[0].Id,
-            AssigneeId = dev.Id,
-            ReportedByUserId = clientUser.Id,
-            Title = "Invoice bulanan tenant tidak muncul di portal",
-            Description = "Beberapa unit di Tower B tidak melihat tagihan periode berjalan setelah proses generate massal.",
-            Position = 1,
-            DueDateUtc = DateTimeOffset.UtcNow.AddHours(18)
-        };
-
-        var t2 = new Ticket
-        {
-            TicketKey = "TCK-0002",
-            ClientId = clients[1].Id,
-            StageId = stages[0].Id, // Inbox
-            PriorityId = priorities[2].Id, // Medium
-            CategoryId = categories[1].Id,
-            AssigneeId = null,
-            ReportedByUserId = admin.Id,
-            Title = "Export laporan kas bank ke Excel lambat saat > 5.000 baris",
-            Description = "Dilaporkan oleh tim finance via telepon, butuh optimasi query export.",
-            Position = 1,
-            DueDateUtc = DateTimeOffset.UtcNow.AddHours(48)
-        };
-
-        var t3 = new Ticket
-        {
-            TicketKey = "TCK-0003",
-            ClientId = clients[0].Id,
-            StageId = stages[3].Id, // Testing / QA
-            PriorityId = priorities[0].Id, // Critical
-            CategoryId = categories[3].Id,
-            AssigneeId = support.Id,
-            ReportedByUserId = clientUser.Id,
-            Title = "Koneksi database sempat timeout saat jam sibuk pagi",
-            Description = "Terjadi sekitar pukul 08:30 WIB selama 3 menit.",
-            Position = 1,
-            DueDateUtc = DateTimeOffset.UtcNow.AddHours(4)
-        };
-
-        await db.Tickets.AddRangeAsync(t1, t2, t3);
-        await db.SaveChangesAsync();
-
-        await db.Checklists.AddRangeAsync(
-            new TicketChecklistItem { TicketId = t1.Id, Title = "Reproduksi query invoice Tower B", IsCompleted = true, SortOrder = 1 },
-            new TicketChecklistItem { TicketId = t1.Id, Title = "Perbaiki filter periode pada API portal", IsCompleted = false, SortOrder = 2 }
+        db.SystemSettings.AddRange(
+            new SystemSetting { Key = "FollowUpIntervalHours", Value = "24", Description = "Jeda jam sebelum status follow-up (FU 1, FU 2, Closing Notice) muncul" },
+            new SystemSetting { Key = "MaxAttachmentSizeMb", Value = "5", Description = "Batas ukuran maksimal file lampiran (MB)" },
+            new SystemSetting { Key = "MaxVideoSizeMb", Value = "20", Description = "Batas ukuran maksimal file video (MB)" }
         );
 
-        await db.Comments.AddRangeAsync(
-            new TicketComment { TicketId = t1.Id, AuthorId = dev.Id, AuthorName = dev.FullName, AuthorRole = "Developer", IsInternalNote = false, Body = "Sedang kami investigasi pada query tagihan Tower B ya Bu Rina." },
-            new TicketComment { TicketId = t1.Id, AuthorId = dev.Id, AuthorName = dev.FullName, AuthorRole = "Developer", IsInternalNote = true, Body = "Ditemukan bug di index tanggal jatuh tempo, sedang siapkan patch." }
-        );
-
-        await db.Activities.AddRangeAsync(
-            new TicketActivity { TicketId = t1.Id, ActorName = clientUser.FullName, ActionText = "membuat tiket" },
-            new TicketActivity { TicketId = t1.Id, ActorName = admin.FullName, ActionText = "menugaskan ke Sari Wijaya & memindahkan ke In Progress" }
-        );
+        var superUser = new UserAccount { Username = "tuxdev", FullName = "Developer System", Email = "dev@eproperty.id", Role = "Super User" };
+        superUser.PasswordHash = hasher.HashPassword(superUser, "Admin@123!");
+        db.Users.Add(superUser);
 
         await db.SaveChangesAsync();
     }
