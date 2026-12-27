@@ -15,9 +15,14 @@ public sealed class UserAccount : BaseEntity
     public string FullName { get; set; } = "";
     public string Email { get; set; } = "";
     public string WhatsApp { get; set; } = "";
-    public string Role { get; set; } = "Support"; // Admin | Support | Developer | Client
+    public string Role { get; set; } = "Support"; // Super User | Support | Developer | QA | Client
     public Guid? ClientId { get; set; }
     public bool IsActive { get; set; } = true;
+    public bool EmailConfirmed { get; set; } = true;
+    public string? EmailConfirmToken { get; set; }
+    public DateTimeOffset? EmailConfirmExpiresUtc { get; set; }
+    public bool MfaEnabled { get; set; }
+    public string? MfaSecret { get; set; }
 }
 
 public sealed record ProjectPic(string Name, string Role, string Email, string WhatsApp, bool IsPrimary);

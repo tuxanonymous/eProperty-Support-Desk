@@ -66,6 +66,203 @@ static Guid GetUserId(ClaimsPrincipal u) => Guid.TryParse(u.FindFirstValue(Claim
 static Guid? GetClientId(ClaimsPrincipal u) => Guid.TryParse(u.FindFirstValue("ClientId"), out var id) ? id : null;
 static string GetActorName(ClaimsPrincipal u) => u.FindFirstValue("FullName") ?? u.Identity?.Name ?? "System";
 
+static string GenerateBase32Secret(int byteLength = 20)
+{
+    const string alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+    var bytes = RandomNumberGenerator.GetBytes(byteLength);
+    var sb = new System.Text.StringBuilder();
+    int buffer = bytes[0], next = 1, bitsLeft = 8;
+    while (bitsLeft > 0 || next < bytes.Length)
+    {
+        if (bitsLeft < 5)
+        {
+            if (next < bytes.Length) { buffer <<= 8; buffer |= bytes[next++] & 0xff; bitsLeft += 8; }
+            else { int pad = 5 - bitsLeft; buffer <<= pad; bitsLeft += pad; }
+        }
+        int idx = 0x1f & (buffer >> (bitsLeft - 5));
+        bitsLeft -= 5;
+        sb.Append(alphabet[idx]);
+    }
+    return sb.ToString();
+}
+
+static byte[] Base32Decode(string input)
+{
+    const string alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+    var clean = input.Trim().TrimEnd('=').ToUpperInvariant();
+    var bytes = new List<byte>();
+    int buffer = 0, bitsLeft = 0;
+    foreach (var c in clean)
+    {
+        int val = alphabet.IndexOf(c);
+        if (val < 0) continue;
+        buffer = (buffer << 5) | val;
+        bitsLeft += 5;
+        if (bitsLeft >= 8) { bytes.Add((byte)((buffer >> (bitsLeft - 8)) & 0xff)); bitsLeft -= 8; }
+    }
+    return [.. bytes];
+}
+
+static bool VerifyTotp(string base32Secret, string? code, int window = 1)
+{
+    if (string.IsNullOrWhiteSpace(base32Secret) || string.IsNullOrWhiteSpace(code)) return false;
+    var cleanCode = new string(code.Where(char.IsDigit).ToArray());
+    if (cleanCode.Length != 6) return false;
+    var key = Base32Decode(base32Secret);
+    if (key.Length == 0) return false;
+    var step = DateTimeOffset.UtcNow.ToUnixTimeSeconds() / 30;
+    for (long offset = -window; offset <= window; offset++)
+    {
+        var counter = BitConverter.GetBytes(step + offset);
+        if (BitConverter.IsLittleEndian) Array.Reverse(counter);
+        using var hmac = new HMACSHA1(key);
+        var hash = hmac.ComputeHash(counter);
+        int pos = hash[^1] & 0x0f;
+        int binary = ((hash[pos] & 0x7f) << 24) | ((hash[pos + 1] & 0xff) << 16) | ((hash[pos + 2] & 0xff) << 8) | (hash[pos + 3] & 0xff);
+        var otp = (binary % 1_000_000).ToString("D6");
+        if (otp == cleanCode) return true;
+    }
+    return false;
+}
+
+static string BuildOtpAuthUri(string username, string secret)
+    => $"otpauth://totp/eProperty%20Support%20Desk:{Uri.EscapeDataString(username)}?secret={secret}&issuer=eProperty%20Support%20Desk";
+
+static bool IsStrongPassword(string p)
+    => p.Length >= 8 && p.Any(char.IsUpper) && p.Any(char.IsLower) && p.Any(char.IsDigit) && p.Any(c => !char.IsLetterOrDigit(c));
+
+static string BuildEmailShellHtml(string title, string badgeText, string bodyHtml) => $$"""
+<!doctype html>
+<html lang="id">
+<body style="margin:0;padding:0;background-color:#f1f5f9;font-family:'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#0f172a;">
+  <table width="100%" cellpadding="0" cellspacing="0" style="padding:32px 16px;">
+    <tr>
+      <td align="center">
+        <table width="100%" cellpadding="0" cellspacing="0" style="max-width:560px;background:#ffffff;border-radius:16px;overflow:hidden;border:1px solid #e2e8f0;box-shadow:0 4px 12px rgba(15,23,42,0.06);">
+          <tr>
+            <td style="background:#0f172a;padding:24px 28px;">
+              <table width="100%" cellpadding="0" cellspacing="0">
+                <tr>
+                  <td>
+                    <div style="font-size:18px;font-weight:700;color:#ffffff;letter-spacing:-0.01em;">eProperty <span style="color:#38bdf8;">Support Desk</span></div>
+                    <div style="font-size:12px;color:#94a3b8;margin-top:2px;">{{System.Net.WebUtility.HtmlEncode(title)}}</div>
+                  </td>
+                  <td align="right">
+                    <span style="display:inline-block;background:#1e293b;color:#38bdf8;font-size:11px;font-weight:600;padding:5px 10px;border-radius:999px;border:1px solid #334155;">{{System.Net.WebUtility.HtmlEncode(badgeText)}}</span>
+                  </td>
+                </tr>
+              </table>
+            </td>
+          </tr>
+          <tr>
+            <td style="padding:28px;">
+              {{bodyHtml}}
+            </td>
+          </tr>
+          <tr>
+            <td style="background:#f8fafc;padding:16px 28px;border-top:1px solid #e2e8f0;font-size:11px;color:#64748b;">
+              Email ini dikirim otomatis oleh sistem <strong>eProperty Support Desk</strong>. Mohon tidak membalas langsung ke email ini jika tidak diperlukan.
+            </td>
+          </tr>
+        </table>
+      </td>
+    </tr>
+  </table>
+</body>
+</html>
+""";
+
+static string BuildActivationEmailHtml(string fullName, string username, string role, string activateUrl)
+{
+    var safeName = System.Net.WebUtility.HtmlEncode(fullName);
+    var safeUser = System.Net.WebUtility.HtmlEncode(username);
+    var safeRole = System.Net.WebUtility.HtmlEncode(role);
+    var safeUrl = System.Net.WebUtility.HtmlEncode(activateUrl);
+    return BuildEmailShellHtml("Aktivasi Akun & Setup MFA", "Keamanan Akun", $$"""
+      <p style="margin:0 0 14px;font-size:15px;line-height:1.6;">Halo <strong>{{safeName}}</strong>,</p>
+      <p style="margin:0 0 18px;font-size:14px;line-height:1.6;color:#334155;">
+        Akun Anda di <strong>eProperty Support Desk</strong> telah dibuat. Silakan konfirmasi alamat email Anda dan aktifkan <strong>MFA (Authenticator App)</strong> agar dapat login dengan aman.
+      </p>
+      <table width="100%" cellpadding="0" cellspacing="0" style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:12px;margin-bottom:22px;">
+        <tr>
+          <td style="padding:14px 16px;font-size:13px;line-height:1.7;">
+            <div><span style="color:#64748b;">Username:</span> <strong style="font-family:monospace;color:#0f172a;">{{safeUser}}</strong></div>
+            <div><span style="color:#64748b;">Role:</span> <strong style="color:#0f172a;">{{safeRole}}</strong></div>
+            <div><span style="color:#64748b;">Masa Berlaku Link:</span> <strong style="color:#d97706;">24 Jam</strong></div>
+          </td>
+        </tr>
+      </table>
+      <table cellpadding="0" cellspacing="0" style="margin:0 0 22px;">
+        <tr>
+          <td style="background:#2563eb;border-radius:10px;">
+            <a href="{{safeUrl}}" style="display:inline-block;padding:12px 24px;font-size:14px;font-weight:600;color:#ffffff;text-decoration:none;">
+              Konfirmasi Email &amp; Setup MFA
+            </a>
+          </td>
+        </tr>
+      </table>
+      <p style="margin:0 0 6px;font-size:12px;color:#64748b;">Jika tombol di atas tidak berfungsi, salin dan buka tautan berikut di browser:</p>
+      <p style="margin:0;font-size:11px;word-break:break-all;color:#2563eb;">{{safeUrl}}</p>
+    """);
+}
+
+static async Task<(bool Ok, string Message)> SendSmtpEmailAsync(
+    TicketDbContext db,
+    string actor,
+    string toEmail,
+    string subject,
+    string body,
+    bool requireEnabled = false,
+    string? htmlBody = null)
+{
+    var dict = await db.SystemSettings.AsNoTracking().ToDictionaryAsync(x => x.Key, x => x.Value);
+    if (requireEnabled && dict.GetValueOrDefault("EmailEnabled", "false") != "true")
+        return (false, "Email Server (SMTP) belum diaktifkan.");
+
+    var host = dict.GetValueOrDefault("SmtpHost", "");
+    if (string.IsNullOrWhiteSpace(host))
+        return (false, "SMTP Host belum diisi.");
+
+    var port = int.TryParse(dict.GetValueOrDefault("SmtpPort", "587"), out var p) ? p : 587;
+    var ssl = dict.GetValueOrDefault("SmtpUseSsl", "true") == "true";
+    var user = dict.GetValueOrDefault("SmtpUser", "");
+    var pass = dict.GetValueOrDefault("SmtpPassword", "");
+    var fromEmail = string.IsNullOrWhiteSpace(dict.GetValueOrDefault("SmtpFromEmail", "")) ? user : dict["SmtpFromEmail"];
+    var fromName = dict.GetValueOrDefault("SmtpFromName", "eProperty Support Desk");
+
+    try
+    {
+        var msg = new MimeMessage();
+        msg.MessageId = MimeUtils.GenerateMessageId(fromEmail.Contains('@') ? fromEmail.Split('@')[1] : host);
+        msg.From.Add(new MailboxAddress(fromName, fromEmail));
+        msg.To.Add(MailboxAddress.Parse(toEmail.Trim()));
+        msg.Subject = subject;
+        var builder = new BodyBuilder { TextBody = body };
+        if (!string.IsNullOrWhiteSpace(htmlBody)) builder.HtmlBody = htmlBody;
+        msg.Body = builder.ToMessageBody();
+
+        var secure = !ssl ? SecureSocketOptions.None
+            : port == 465 ? SecureSocketOptions.SslOnConnect
+            : SecureSocketOptions.StartTlsWhenAvailable;
+
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        using var smtp = new SmtpClient { Timeout = 15000 };
+        await smtp.ConnectAsync(host, port, secure, cts.Token);
+        if (!string.IsNullOrWhiteSpace(user))
+            await smtp.AuthenticateAsync(user, pass, cts.Token);
+        var smtpResponse = await smtp.SendAsync(msg);
+        await smtp.DisconnectAsync(true);
+
+        await AddLogAsync(db, "Email", "Success", actor, toEmail.Trim(), $"Email terkirim ({host}:{port}, From: {fromEmail}) — Server: {smtpResponse}");
+        return (true, smtpResponse);
+    }
+    catch (Exception ex)
+    {
+        await AddLogAsync(db, "Email", "Error", actor, toEmail.Trim(), $"Gagal kirim email ({host}:{port}): {ex.Message}");
+        return (false, ex.Message);
+    }
+}
+
 static async Task AddLogAsync(TicketDbContext db, string category, string level, string actor, string target, string message)
 {
     db.SystemLogs.Add(new SystemLog
@@ -106,6 +303,24 @@ app.MapPost("/api/v1/auth/login", async (LoginReq req, TicketDbContext db, IPass
         return Results.Unauthorized();
     }
 
+    if (!user.EmailConfirmed)
+    {
+        await AddLogAsync(db, "Auth", "Error", user.FullName, user.Username, "Login ditolak: email belum dikonfirmasi");
+        return Results.Json(new { requiresEmailConfirm = true, message = "Email akun belum dikonfirmasi. Cek email aktivasi Anda atau minta Super User mengirim ulang." }, statusCode: 403);
+    }
+
+    if (user.MfaEnabled && !string.IsNullOrWhiteSpace(user.MfaSecret))
+    {
+        if (string.IsNullOrWhiteSpace(req.TotpCode))
+            return Results.Ok(new { requiresMfa = true, message = "Masukkan kode 6 digit dari Authenticator App." });
+
+        if (!VerifyTotp(user.MfaSecret, req.TotpCode))
+        {
+            await AddLogAsync(db, "Auth", "Error", user.FullName, user.Username, "Verifikasi MFA gagal (kode tidak valid)");
+            return Results.Json(new { message = "Kode MFA tidak valid atau sudah kedaluwarsa." }, statusCode: 401);
+        }
+    }
+
     var role = await db.Roles.AsNoTracking().FirstOrDefaultAsync(r => r.Name == user.Role);
     var perms = role != null
         ? (JsonSerializer.Deserialize<string[]>(role.PermissionsJson) ?? [])
@@ -122,9 +337,109 @@ app.MapPost("/api/v1/auth/login", async (LoginReq req, TicketDbContext db, IPass
     if (user.ClientId.HasValue) claims.Add(new("ClientId", user.ClientId.Value.ToString()));
 
     await http.SignInAsync(CookieAuthenticationDefaults.AuthenticationScheme, new ClaimsPrincipal(new ClaimsIdentity(claims, CookieAuthenticationDefaults.AuthenticationScheme)));
-    await AddLogAsync(db, "Auth", "Info", user.FullName, user.Username, $"Login berhasil (Role: {user.Role})");
-    return Results.Ok(new { user.Id, user.Username, user.FullName, user.Role, isClientScope, permissions = perms, user.ClientId });
+    await AddLogAsync(db, "Auth", "Info", user.FullName, user.Username, $"Login berhasil (Role: {user.Role}{(user.MfaEnabled ? ", MFA" : "")})");
+    return Results.Ok(new { user.Id, user.Username, user.FullName, user.Role, isClientScope, permissions = perms, user.ClientId, user.MfaEnabled });
 }).AllowAnonymous();
+
+app.MapGet("/api/v1/auth/activate-info", async (string token, TicketDbContext db) =>
+{
+    if (string.IsNullOrWhiteSpace(token)) return Results.BadRequest(new { message = "Token tidak valid." });
+    var user = await db.Users.FirstOrDefaultAsync(u => u.EmailConfirmToken == token.Trim() && u.IsActive);
+    if (user == null || !user.EmailConfirmExpiresUtc.HasValue || user.EmailConfirmExpiresUtc.Value < DateTimeOffset.UtcNow)
+        return Results.BadRequest(new { message = "Link aktivasi tidak ditemukan atau sudah kedaluwarsa." });
+
+    if (string.IsNullOrWhiteSpace(user.MfaSecret))
+    {
+        user.MfaSecret = GenerateBase32Secret();
+        await db.SaveChangesAsync();
+    }
+
+    return Results.Ok(new
+    {
+        user.Username,
+        user.FullName,
+        user.Email,
+        user.EmailConfirmed,
+        user.MfaEnabled,
+        mfaSecret = user.MfaSecret,
+        otpAuthUri = BuildOtpAuthUri(user.Username, user.MfaSecret)
+    });
+}).AllowAnonymous();
+
+app.MapPost("/api/v1/auth/activate", async (ActivateAccountReq req, TicketDbContext db, IPasswordHasher<UserAccount> hasher) =>
+{
+    if (string.IsNullOrWhiteSpace(req.Token)) return Results.BadRequest(new { message = "Token wajib diisi." });
+    var user = await db.Users.FirstOrDefaultAsync(u => u.EmailConfirmToken == req.Token.Trim() && u.IsActive);
+    if (user == null || !user.EmailConfirmExpiresUtc.HasValue || user.EmailConfirmExpiresUtc.Value < DateTimeOffset.UtcNow)
+        return Results.BadRequest(new { message = "Link aktivasi tidak valid atau sudah kedaluwarsa." });
+
+    if (string.IsNullOrWhiteSpace(user.MfaSecret))
+        return Results.BadRequest(new { message = "Secret MFA belum dibuat. Muat ulang halaman aktivasi." });
+
+    if (!VerifyTotp(user.MfaSecret, req.TotpCode))
+        return Results.BadRequest(new { message = "Kode 6 digit Authenticator tidak valid. Pastikan waktu perangkat sinkron." });
+
+    if (!string.IsNullOrWhiteSpace(req.NewPassword))
+    {
+        if (!IsStrongPassword(req.NewPassword))
+            return Results.BadRequest(new { message = "Password baru minimal 8 karakter dan wajib mengandung huruf besar, huruf kecil, angka, serta simbol." });
+        user.PasswordHash = hasher.HashPassword(user, req.NewPassword);
+    }
+
+    user.EmailConfirmed = true;
+    user.EmailConfirmToken = null;
+    user.EmailConfirmExpiresUtc = null;
+    user.MfaEnabled = true;
+    user.UpdatedAtUtc = DateTimeOffset.UtcNow;
+    await db.SaveChangesAsync();
+
+    await AddLogAsync(db, "Auth", "Success", user.FullName, user.Username, "Email dikonfirmasi dan MFA TOTP diaktifkan");
+    return Results.Ok(new { message = "Akun berhasil dikonfirmasi dan MFA aktif! Silakan login." });
+}).AllowAnonymous();
+
+app.MapPost("/api/v1/auth/mfa/setup", async (ClaimsPrincipal principal, TicketDbContext db) =>
+{
+    var uid = GetUserId(principal);
+    var user = await db.Users.FirstOrDefaultAsync(u => u.Id == uid && u.IsActive);
+    if (user == null) return Results.Unauthorized();
+    if (!user.MfaEnabled || string.IsNullOrWhiteSpace(user.MfaSecret))
+    {
+        user.MfaSecret = GenerateBase32Secret();
+        await db.SaveChangesAsync();
+    }
+    return Results.Ok(new { user.MfaEnabled, mfaSecret = user.MfaSecret, otpAuthUri = BuildOtpAuthUri(user.Username, user.MfaSecret) });
+}).RequireAuthorization();
+
+app.MapPost("/api/v1/auth/mfa/enable", async (TotpVerifyReq req, ClaimsPrincipal principal, TicketDbContext db) =>
+{
+    var uid = GetUserId(principal);
+    var user = await db.Users.FirstOrDefaultAsync(u => u.Id == uid && u.IsActive);
+    if (user == null) return Results.Unauthorized();
+    if (string.IsNullOrWhiteSpace(user.MfaSecret) || !VerifyTotp(user.MfaSecret, req.TotpCode))
+        return Results.BadRequest(new { message = "Kode 6 digit Authenticator tidak valid." });
+
+    user.MfaEnabled = true;
+    user.UpdatedAtUtc = DateTimeOffset.UtcNow;
+    await db.SaveChangesAsync();
+    await AddLogAsync(db, "Auth", "Success", user.FullName, user.Username, "MFA TOTP diaktifkan oleh user");
+    return Results.Ok(new { mfaEnabled = true });
+}).RequireAuthorization();
+
+app.MapPost("/api/v1/auth/mfa/disable", async (TotpVerifyReq req, ClaimsPrincipal principal, TicketDbContext db) =>
+{
+    var uid = GetUserId(principal);
+    var user = await db.Users.FirstOrDefaultAsync(u => u.Id == uid && u.IsActive);
+    if (user == null) return Results.Unauthorized();
+    if (user.MfaEnabled && !VerifyTotp(user.MfaSecret ?? "", req.TotpCode))
+        return Results.BadRequest(new { message = "Kode 6 digit Authenticator tidak valid." });
+
+    user.MfaEnabled = false;
+    user.MfaSecret = null;
+    user.UpdatedAtUtc = DateTimeOffset.UtcNow;
+    await db.SaveChangesAsync();
+    await AddLogAsync(db, "Auth", "Info", user.FullName, user.Username, "MFA TOTP dinonaktifkan oleh user");
+    return Results.Ok(new { mfaEnabled = false });
+}).RequireAuthorization();
 
 app.MapPost("/api/v1/auth/logout", async (HttpContext http) =>
 {
@@ -148,7 +463,7 @@ app.MapGet("/api/v1/auth/me", async (ClaimsPrincipal principal, TicketDbContext 
     if (user.ClientId.HasValue)
         clientName = await db.Clients.AsNoTracking().Where(c => c.Id == user.ClientId.Value).Select(c => c.Name).FirstOrDefaultAsync();
 
-    return Results.Ok(new { user.Id, user.Username, user.FullName, user.Email, user.Role, isClientScope, permissions = perms, user.ClientId, clientName });
+    return Results.Ok(new { user.Id, user.Username, user.FullName, user.Email, user.Role, isClientScope, permissions = perms, user.ClientId, clientName, user.MfaEnabled });
 }).RequireAuthorization();
 
 // --- META CONFIG (Stages, Priorities, Categories, Assignees) ---
@@ -257,49 +572,27 @@ app.MapPost("/api/v1/config/notifications/test-email", async (TestEmailReq req, 
     if (!access.Has("config.manage")) return Results.Forbid();
     if (string.IsNullOrWhiteSpace(req.ToEmail)) return Results.BadRequest(new { message = "Email tujuan wajib diisi." });
 
-    var dict = await db.SystemSettings.AsNoTracking().ToDictionaryAsync(x => x.Key, x => x.Value);
-    var host = dict.GetValueOrDefault("SmtpHost", "");
-    if (string.IsNullOrWhiteSpace(host)) return Results.BadRequest(new { message = "SMTP Host belum diisi." });
+    var testHtml = BuildEmailShellHtml("Test Koneksi SMTP", "SMTP OK", $"""
+      <p style="margin:0 0 12px;font-size:14px;line-height:1.6;">Halo,</p>
+      <p style="margin:0 0 16px;font-size:14px;line-height:1.6;color:#334155;">
+        Ini adalah email percobaan dari <strong>eProperty TicketDesk</strong> pada <strong>{DateTimeOffset.Now:dd/MM/yyyy HH:mm}</strong>.
+      </p>
+      <div style="background:#ecfdf5;border:1px solid #a7f3d0;color:#065f46;border-radius:10px;padding:12px 14px;font-size:13px;font-weight:600;">
+        Konfigurasi SMTP server Anda berhasil terhubung dan siap mengirim notifikasi.
+      </div>
+    """);
 
-    var port = int.TryParse(dict.GetValueOrDefault("SmtpPort", "587"), out var p) ? p : 587;
-    var ssl = dict.GetValueOrDefault("SmtpUseSsl", "true") == "true";
-    var user = dict.GetValueOrDefault("SmtpUser", "");
-    var pass = dict.GetValueOrDefault("SmtpPassword", "");
-    var fromEmail = string.IsNullOrWhiteSpace(dict.GetValueOrDefault("SmtpFromEmail", "")) ? user : dict["SmtpFromEmail"];
-    var fromName = dict.GetValueOrDefault("SmtpFromName", "eProperty Support Desk");
+    var (ok, msg) = await SendSmtpEmailAsync(
+        db,
+        GetActorName(u),
+        req.ToEmail.Trim(),
+        "[eProperty TicketDesk] Test Koneksi SMTP",
+        $"Halo,\n\nIni adalah email percobaan dari eProperty TicketDesk pada {DateTimeOffset.Now:dd/MM/yyyy HH:mm}.\nKonfigurasi SMTP Anda berhasil terhubung.",
+        htmlBody: testHtml);
 
-    try
-    {
-        var msg = new MimeMessage();
-        msg.MessageId = MimeUtils.GenerateMessageId(fromEmail.Contains('@') ? fromEmail.Split('@')[1] : host);
-        msg.From.Add(new MailboxAddress(fromName, fromEmail));
-        msg.To.Add(MailboxAddress.Parse(req.ToEmail.Trim()));
-        msg.Subject = "[eProperty TicketDesk] Test Koneksi SMTP";
-        msg.Body = new TextPart("plain")
-        {
-            Text = $"Halo,\n\nIni adalah email percobaan dari eProperty TicketDesk pada {DateTimeOffset.Now:dd/MM/yyyy HH:mm}.\nKonfigurasi SMTP Anda berhasil terhubung."
-        };
-
-        var secure = !ssl ? SecureSocketOptions.None
-            : port == 465 ? SecureSocketOptions.SslOnConnect
-            : SecureSocketOptions.StartTlsWhenAvailable;
-
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
-        using var smtp = new SmtpClient { Timeout = 15000 };
-        await smtp.ConnectAsync(host, port, secure, cts.Token);
-        if (!string.IsNullOrWhiteSpace(user))
-            await smtp.AuthenticateAsync(user, pass, cts.Token);
-        var smtpResponse = await smtp.SendAsync(msg);
-        await smtp.DisconnectAsync(true);
-
-        await AddLogAsync(db, "Email", "Success", GetActorName(u), req.ToEmail.Trim(), $"Test email diterima SMTP ({host}:{port}, From: {fromEmail}) — Server response: {smtpResponse}");
-        return Results.Ok(new { message = $"Email percobaan diterima SMTP server ({smtpResponse}) untuk {req.ToEmail.Trim()}" });
-    }
-    catch (Exception ex)
-    {
-        await AddLogAsync(db, "Email", "Error", GetActorName(u), req.ToEmail.Trim(), $"Gagal kirim test email ({host}:{port}): {ex.Message}");
-        return Results.BadRequest(new { message = $"Gagal kirim email: {ex.Message}" });
-    }
+    return ok
+        ? Results.Ok(new { message = $"Email percobaan diterima SMTP server ({msg}) untuk {req.ToEmail.Trim()}" })
+        : Results.BadRequest(new { message = $"Gagal kirim email: {msg}" });
 }).RequireAuthorization();
 
 app.MapPost("/api/v1/config/notifications/test-wa", async (TestWaReq req, ClaimsPrincipal u, TicketDbContext db) =>
@@ -758,12 +1051,14 @@ app.MapGet("/api/v1/users", async (ClaimsPrincipal u, TicketDbContext db) =>
                           usr.ClientId,
                           clientName = cl != null ? cl.Name : null,
                           clientCode = cl != null ? cl.Code : null,
-                          usr.IsActive
+                          usr.IsActive,
+                          usr.EmailConfirmed,
+                          usr.MfaEnabled
                       }).ToListAsync();
     return Results.Ok(list);
 }).RequireAuthorization();
 
-app.MapPost("/api/v1/users", async (UserReq req, ClaimsPrincipal u, TicketDbContext db, IPasswordHasher<UserAccount> hasher) =>
+app.MapPost("/api/v1/users", async (UserReq req, ClaimsPrincipal u, TicketDbContext db, IPasswordHasher<UserAccount> hasher, HttpContext http) =>
 {
     var access = await GetAccessAsync(u, db);
     if (!access.Has("user.manage")) return Results.Forbid();
@@ -778,15 +1073,22 @@ app.MapPost("/api/v1/users", async (UserReq req, ClaimsPrincipal u, TicketDbCont
     var resolvedRole = roleObj?.Name ?? "Support";
     var isClientRole = roleObj?.IsClientScope ?? (resolvedRole == "Client");
 
+    var email = req.Email?.Trim() ?? "";
+    var emailEnabled = await db.SystemSettings.AsNoTracking().AnyAsync(s => s.Key == "EmailEnabled" && s.Value == "true");
+    var shouldSendConfirm = emailEnabled && !string.IsNullOrWhiteSpace(email);
+
     var user = new UserAccount
     {
         Username = req.Username.Trim(),
         FullName = string.IsNullOrWhiteSpace(req.FullName) ? req.Username.Trim() : req.FullName.Trim(),
-        Email = req.Email?.Trim() ?? "",
+        Email = email,
         WhatsApp = req.WhatsApp?.Trim() ?? "",
         Role = resolvedRole,
         ClientId = isClientRole ? req.ClientId : null,
-        IsActive = true
+        IsActive = true,
+        EmailConfirmed = !shouldSendConfirm,
+        EmailConfirmToken = shouldSendConfirm ? Convert.ToHexString(RandomNumberGenerator.GetBytes(24)) : null,
+        EmailConfirmExpiresUtc = shouldSendConfirm ? DateTimeOffset.UtcNow.AddHours(24) : null
     };
     user.PasswordHash = hasher.HashPassword(user, req.Password);
     db.Users.Add(user);
@@ -800,7 +1102,54 @@ app.MapPost("/api/v1/users", async (UserReq req, ClaimsPrincipal u, TicketDbCont
         }
     }
     await db.SaveChangesAsync();
-    return Results.Ok(new { user.Id, user.Username, user.FullName, user.Role });
+
+    bool emailSent = false;
+    string? emailError = null;
+    if (shouldSendConfirm)
+    {
+        var activateUrl = $"{http.Request.Scheme}://{http.Request.Host}/activate?token={user.EmailConfirmToken}";
+        var body = $"Halo {user.FullName},\n\nAkun eProperty TicketDesk Anda telah dibuat:\n- Username: {user.Username}\n- Role: {user.Role}\n\nSilakan klik tautan berikut untuk mengonfirmasi email dan mengaktifkan MFA (berlaku 24 jam):\n{activateUrl}\n\nTerima kasih,\neProperty Support Desk";
+        var html = BuildActivationEmailHtml(user.FullName, user.Username, user.Role, activateUrl);
+        var (ok, msg) = await SendSmtpEmailAsync(db, GetActorName(u), user.Email, "[eProperty TicketDesk] Aktivasi Akun & Setup MFA", body, htmlBody: html);
+        emailSent = ok;
+        if (!ok) emailError = msg;
+    }
+
+    return Results.Ok(new { user.Id, user.Username, user.FullName, user.Role, emailSent, emailError });
+}).RequireAuthorization();
+
+app.MapPost("/api/v1/users/{id:guid}/resend-confirmation", async (Guid id, ClaimsPrincipal u, TicketDbContext db, HttpContext http) =>
+{
+    var access = await GetAccessAsync(u, db);
+    if (!access.Has("user.manage")) return Results.Forbid();
+    var user = await db.Users.FirstOrDefaultAsync(x => x.Id == id);
+    if (user == null) return Results.NotFound();
+    if (string.IsNullOrWhiteSpace(user.Email))
+        return Results.BadRequest(new { message = "User belum memiliki alamat email." });
+
+    user.EmailConfirmToken = Convert.ToHexString(RandomNumberGenerator.GetBytes(24));
+    user.EmailConfirmExpiresUtc = DateTimeOffset.UtcNow.AddHours(24);
+    await db.SaveChangesAsync();
+
+    var activateUrl = $"{http.Request.Scheme}://{http.Request.Host}/activate?token={user.EmailConfirmToken}";
+    var body = $"Halo {user.FullName},\n\nSilakan klik tautan berikut untuk mengonfirmasi email dan setup MFA akun Anda (berlaku 24 jam):\n{activateUrl}\n\nUsername: {user.Username}\n\nTerima kasih,\neProperty Support Desk";
+    var html = BuildActivationEmailHtml(user.FullName, user.Username, user.Role, activateUrl);
+    var (ok, msg) = await SendSmtpEmailAsync(db, GetActorName(u), user.Email, "[eProperty TicketDesk] Aktivasi Akun & Setup MFA", body, requireEnabled: true, htmlBody: html);
+    return ok ? Results.Ok(new { message = $"Email aktivasi dikirim ke {user.Email}" }) : Results.BadRequest(new { message = msg });
+}).RequireAuthorization();
+
+app.MapPost("/api/v1/users/{id:guid}/reset-mfa", async (Guid id, ClaimsPrincipal u, TicketDbContext db) =>
+{
+    var access = await GetAccessAsync(u, db);
+    if (!access.Has("user.manage")) return Results.Forbid();
+    var user = await db.Users.FirstOrDefaultAsync(x => x.Id == id);
+    if (user == null) return Results.NotFound();
+    user.MfaEnabled = false;
+    user.MfaSecret = null;
+    user.UpdatedAtUtc = DateTimeOffset.UtcNow;
+    await db.SaveChangesAsync();
+    await AddLogAsync(db, "Auth", "Info", GetActorName(u), user.Username, "MFA di-reset oleh admin");
+    return Results.Ok(new { message = $"MFA untuk {user.Username} telah di-reset." });
 }).RequireAuthorization();
 
 app.MapPut("/api/v1/users/{id:guid}", async (Guid id, UpdateUserReq req, ClaimsPrincipal u, TicketDbContext db, IPasswordHasher<UserAccount> hasher) =>
@@ -1464,7 +1813,9 @@ app.MapFallbackToFile("index.html");
 
 app.Run();
 
-public sealed record LoginReq(string Username, string Password);
+public sealed record LoginReq(string Username, string Password, string? TotpCode = null);
+public sealed record ActivateAccountReq(string Token, string? NewPassword, string TotpCode);
+public sealed record TotpVerifyReq(string TotpCode);
 public sealed record StageReq(string Name, string? Description, string ColorHex, int SortOrder, bool IsDefaultInbox, bool IsClosedStage);
 public sealed record PriorityReq(string Name, string ColorHex, int SlaHours);
 public sealed record CategoryReq(string Name, string ColorHex);

@@ -8,6 +8,7 @@ export interface AuthUser {
   permissions: string[]
   clientId?: string
   clientName?: string
+  mfaEnabled?: boolean
 }
 
 export interface PermissionDef {

@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
-import { Building2, Pencil, Plus, Shield, Trash2, UserCog, UserPlus, Users } from 'lucide-react'
+import { Building2, Mail, Pencil, Plus, Shield, ShieldCheck, ShieldOff, Trash2, UserCog, UserPlus, Users } from 'lucide-react'
 import { FormModal } from '@/shared/components/FormModal'
 import { SearchableSelect } from '@/shared/components/SearchableSelect'
 import type { AuthUser, ClientOrg, PermissionDef, RoleConfig } from '@/types'
@@ -18,6 +18,8 @@ interface UserRow {
   clientName?: string
   clientCode?: string
   isActive: boolean
+  emailConfirmed?: boolean
+  mfaEnabled?: boolean
 }
 
 export default function UsersPage({ user }: { user: AuthUser }) {
@@ -140,13 +142,46 @@ export default function UsersPage({ user }: { user: AuthUser }) {
       }
       return res.json()
     },
-    onSuccess: () => {
-      toast.success(editingUser ? 'User diperbarui' : 'User ditambahkan')
+    onSuccess: (data) => {
+      if (editingUser) {
+        toast.success('User diperbarui')
+      } else if (data?.emailSent) {
+        toast.success('User ditambahkan & email aktivasi + setup MFA terkirim')
+      } else if (data?.emailError) {
+        toast.warning(`User ditambahkan, namun email gagal dikirim: ${data.emailError}`)
+      } else {
+        toast.success('User ditambahkan')
+      }
       setModalOpen(false)
       qc.invalidateQueries({ queryKey: ['users'] })
       qc.invalidateQueries({ queryKey: ['roles'] })
       qc.invalidateQueries({ queryKey: ['clients'] })
       qc.invalidateQueries({ queryKey: ['board-config'] })
+    },
+    onError: (err: Error) => toast.error(err.message),
+  })
+
+  const resendConfirmMutation = useMutation({
+    mutationFn: async (id: string) => {
+      const res = await fetch(`/api/v1/users/${id}/resend-confirmation`, { method: 'POST' })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) throw new Error(data.message || 'Gagal mengirim ulang email aktivasi')
+      return data
+    },
+    onSuccess: (d) => toast.success(d.message),
+    onError: (err: Error) => toast.error(err.message),
+  })
+
+  const resetMfaMutation = useMutation({
+    mutationFn: async (id: string) => {
+      const res = await fetch(`/api/v1/users/${id}/reset-mfa`, { method: 'POST' })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) throw new Error(data.message || 'Gagal reset MFA')
+      return data
+    },
+    onSuccess: (d) => {
+      toast.success(d.message)
+      qc.invalidateQueries({ queryKey: ['users'] })
     },
     onError: (err: Error) => toast.error(err.message),
   })
@@ -457,12 +492,44 @@ export default function UsersPage({ user }: { user: AuthUser }) {
                           <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-[11px] font-semibold text-slate-700">{u.role}</span>
                         </td>
                         <td className="px-5 py-3">
-                          <span className={`inline-flex rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${u.isActive ? 'bg-emerald-50 text-emerald-700' : 'bg-rose-50 text-rose-700'}`}>
-                            {u.isActive ? 'Aktif' : 'Nonaktif'}
-                          </span>
+                          <div className="flex flex-wrap items-center gap-1">
+                            <span className={`inline-flex rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${u.isActive ? 'bg-emerald-50 text-emerald-700' : 'bg-rose-50 text-rose-700'}`}>
+                              {u.isActive ? 'Aktif' : 'Nonaktif'}
+                            </span>
+                            {u.emailConfirmed === false && (
+                              <span className="inline-flex rounded-full bg-amber-50 px-2 py-0.5 text-[10px] font-semibold text-amber-700">
+                                Menunggu Email
+                              </span>
+                            )}
+                            {u.mfaEnabled && (
+                              <span className="inline-flex items-center gap-0.5 rounded-full bg-blue-50 px-2 py-0.5 text-[10px] font-semibold text-blue-700">
+                                <ShieldCheck className="h-3 w-3" /> MFA
+                              </span>
+                            )}
+                          </div>
                         </td>
                         <td className="px-5 py-3 text-right">
                           <div className="inline-flex gap-1.5">
+                            {u.email && (u.emailConfirmed === false || !u.mfaEnabled) && (
+                              <button
+                                type="button"
+                                onClick={() => resendConfirmMutation.mutate(u.id)}
+                                className="cursor-pointer rounded-lg border border-[var(--border)] p-1.5 text-slate-600 hover:text-blue-600"
+                                title="Kirim Email Aktivasi & Setup MFA"
+                              >
+                                <Mail className="h-3.5 w-3.5" />
+                              </button>
+                            )}
+                            {u.mfaEnabled && (
+                              <button
+                                type="button"
+                                onClick={() => resetMfaMutation.mutate(u.id)}
+                                className="cursor-pointer rounded-lg border border-[var(--border)] p-1.5 text-slate-600 hover:text-amber-600"
+                                title="Reset MFA User"
+                              >
+                                <ShieldOff className="h-3.5 w-3.5" />
+                              </button>
+                            )}
                             <button type="button" onClick={() => openEdit(u)} className="cursor-pointer rounded-lg border border-[var(--border)] p-1.5 text-slate-600 hover:text-[var(--primary)]" title="Edit">
                               <Pencil className="h-3.5 w-3.5" />
                             </button>

@@ -1,10 +1,14 @@
 import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { NavLink, Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
-import { Building2, ChevronDown, ChevronRight, Columns3, Flag, Kanban, LogOut, Mail, Menu, PanelLeftClose, PanelLeftOpen, ScrollText, SlidersHorizontal, Tag, Users, X } from 'lucide-react'
+import { Building2, ChevronDown, ChevronRight, Columns3, Flag, Kanban, LogOut, Mail, Menu, PanelLeftClose, PanelLeftOpen, ScrollText, ShieldCheck, SlidersHorizontal, Tag, Users, X } from 'lucide-react'
+import { QRCodeSVG } from 'qrcode.react'
+import { toast } from 'sonner'
+import { FormModal } from '@/shared/components/FormModal'
 import { BrandMonogram } from '@/shared/components/BrandMonogram'
 import type { AuthUser } from './types'
 import LoginPage from './pages/LoginPage'
+import ActivatePage from './pages/ActivatePage'
 import BoardPage from './pages/BoardPage'
 import ClientsPage from './pages/ClientsPage'
 import UsersPage from './pages/UsersPage'
@@ -30,6 +34,9 @@ export default function App() {
   const [collapsed, setCollapsed] = useState(false)
   const [mobileOpen, setMobileOpen] = useState(false)
   const [configOpen, setConfigOpen] = useState(true)
+  const [mfaModalOpen, setMfaModalOpen] = useState(false)
+  const [mfaSetupData, setMfaSetupData] = useState<{ mfaSecret: string; otpAuthUri: string } | null>(null)
+  const [mfaCodeInput, setMfaCodeInput] = useState('')
 
   const { data: user, isLoading } = useQuery<AuthUser | null>({
     queryKey: ['auth-me'],
@@ -46,6 +53,40 @@ export default function App() {
     mutationFn: async () => { await fetch('/api/v1/auth/logout', { method: 'POST' }) },
     onSuccess: () => { qc.setQueryData(['auth-me'], null); qc.clear() },
   })
+
+  const openMfaModal = async () => {
+    setMfaCodeInput('')
+    setMfaModalOpen(true)
+    if (!user?.mfaEnabled) {
+      const res = await fetch('/api/v1/auth/mfa/setup', { method: 'POST' })
+      if (res.ok) setMfaSetupData(await res.json())
+    }
+  }
+
+  const toggleMfaMutation = useMutation({
+    mutationFn: async () => {
+      const endpoint = user?.mfaEnabled ? '/api/v1/auth/mfa/disable' : '/api/v1/auth/mfa/enable'
+      const res = await fetch(endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ totpCode: mfaCodeInput.trim() }),
+      })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) throw new Error(data.message || 'Kode MFA tidak valid')
+      return data
+    },
+    onSuccess: () => {
+      toast.success(user?.mfaEnabled ? 'MFA dinonaktifkan' : 'MFA berhasil diaktifkan')
+      setMfaModalOpen(false)
+      setMfaCodeInput('')
+      qc.invalidateQueries({ queryKey: ['auth-me'] })
+    },
+    onError: (e: Error) => toast.error(e.message),
+  })
+
+  if (location.pathname === '/activate') {
+    return <ActivatePage />
+  }
 
   if (isLoading) {
     return <div className="flex min-h-screen items-center justify-center text-sm text-[var(--muted-foreground)]">Memuat sesi...</div>
@@ -85,7 +126,7 @@ export default function App() {
           {(!collapsed || isMobile) && (
             <div className="min-w-0">
               <div className="truncate text-sm font-bold text-white">eProperty</div>
-              <div className="truncate text-[11px] text-[var(--brand-sky)]">TicketDesk</div>
+              <div className="truncate text-[11px] text-[var(--brand-sky)]">Support Desk</div>
             </div>
           )}
         </div>
@@ -177,9 +218,19 @@ export default function App() {
               <div className="truncate text-[11px] text-slate-400">{isClient ? user.clientName : user.role}</div>
             </div>
           )}
-          <button type="button" onClick={() => logoutMutation.mutate()} title="Keluar" className="cursor-pointer rounded-lg p-1.5 text-slate-300 hover:bg-white/10 hover:text-white">
-            <LogOut className="h-4 w-4" />
-          </button>
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              onClick={openMfaModal}
+              title={user.mfaEnabled ? 'MFA Aktif (Klik untuk kelola)' : 'Aktifkan MFA'}
+              className={`cursor-pointer rounded-lg p-1.5 hover:bg-white/10 ${user.mfaEnabled ? 'text-emerald-400' : 'text-slate-300 hover:text-white'}`}
+            >
+              <ShieldCheck className="h-4 w-4" />
+            </button>
+            <button type="button" onClick={() => logoutMutation.mutate()} title="Keluar" className="cursor-pointer rounded-lg p-1.5 text-slate-300 hover:bg-white/10 hover:text-white">
+              <LogOut className="h-4 w-4" />
+            </button>
+          </div>
         </div>
       </div>
     </div>
@@ -242,6 +293,51 @@ export default function App() {
           </div>
         </main>
       </div>
+
+      <FormModal
+        open={mfaModalOpen}
+        title={user.mfaEnabled ? 'Keamanan Akun — MFA Aktif' : 'Aktifkan MFA (Authenticator App)'}
+        icon={ShieldCheck}
+        size="sm"
+        onClose={() => setMfaModalOpen(false)}
+        onSubmit={(e) => {
+          e.preventDefault()
+          toggleMfaMutation.mutate()
+        }}
+        submitLabel={user.mfaEnabled ? 'Nonaktifkan MFA' : 'Verifikasi & Aktifkan'}
+        isPending={toggleMfaMutation.isPending}
+      >
+        <div className="space-y-3">
+          {!user.mfaEnabled && mfaSetupData && (
+            <>
+              <p className="text-xs text-[var(--muted-foreground)]">
+                Scan QR code ini di <strong>Google / Microsoft Authenticator</strong>, lalu masukkan kode 6 digit di bawah:
+              </p>
+              <div className="flex justify-center rounded-xl border border-[var(--border)] bg-white p-3">
+                <QRCodeSVG value={mfaSetupData.otpAuthUri} size={156} />
+              </div>
+              <div className="rounded-lg bg-[var(--surface)] px-3 py-1.5 text-center font-mono text-[11px] text-slate-700">
+                {mfaSetupData.mfaSecret}
+              </div>
+            </>
+          )}
+          {user.mfaEnabled && (
+            <p className="text-xs text-[var(--muted-foreground)]">
+              Masukkan kode 6 digit dari Authenticator App Anda untuk menonaktifkan MFA.
+            </p>
+          )}
+          <input
+            type="text"
+            inputMode="numeric"
+            maxLength={6}
+            value={mfaCodeInput}
+            onChange={(e) => setMfaCodeInput(e.target.value)}
+            placeholder="Kode 6 digit"
+            required
+            className="w-full rounded-xl border border-slate-300 px-3.5 py-2 text-center font-mono text-base tracking-[0.35em]"
+          />
+        </div>
+      </FormModal>
     </div>
   )
 }
