@@ -20,6 +20,9 @@ public sealed class TicketDbContext : DbContext
     public DbSet<TicketAttachment> Attachments => Set<TicketAttachment>();
     public DbSet<SystemSetting> SystemSettings => Set<SystemSetting>();
     public DbSet<SystemLog> SystemLogs => Set<SystemLog>();
+    public DbSet<BackupAgentNode> BackupNodes => Set<BackupAgentNode>();
+    public DbSet<BackupAgentLog> BackupLogs => Set<BackupAgentLog>();
+    public DbSet<BackupAgentCommand> BackupCommands => Set<BackupAgentCommand>();
 
     protected override void OnModelCreating(ModelBuilder b)
     {
@@ -157,6 +160,32 @@ public sealed class TicketDbContext : DbContext
             e.Property(x => x.Level).HasMaxLength(20);
             e.Property(x => x.ActorName).HasMaxLength(150);
             e.Property(x => x.Target).HasMaxLength(200);
+        });
+
+        b.Entity<BackupAgentNode>(e =>
+        {
+            e.ToTable("AgentNodes", "backup");
+            e.HasKey(x => x.Id);
+            e.HasIndex(x => x.ApiKey).IsUnique().HasFilter("[IsDeleted] = 0");
+            e.Property(x => x.ServerName).HasMaxLength(120).IsRequired();
+            e.Property(x => x.ApiKey).HasMaxLength(100).IsRequired();
+            e.HasQueryFilter(x => !x.IsDeleted);
+        });
+
+        b.Entity<BackupAgentLog>(e =>
+        {
+            e.ToTable("AgentLogs", "backup");
+            e.HasKey(x => x.Id);
+            e.HasIndex(x => new { x.NodeId, x.StartTimeUtc });
+            e.HasOne<BackupAgentNode>().WithMany().HasForeignKey(x => x.NodeId).OnDelete(DeleteBehavior.Cascade);
+        });
+
+        b.Entity<BackupAgentCommand>(e =>
+        {
+            e.ToTable("AgentCommands", "backup");
+            e.HasKey(x => x.Id);
+            e.HasIndex(x => new { x.NodeId, x.Status });
+            e.HasOne<BackupAgentNode>().WithMany().HasForeignKey(x => x.NodeId).OnDelete(DeleteBehavior.Cascade);
         });
     }
 }

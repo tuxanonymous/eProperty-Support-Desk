@@ -67,6 +67,7 @@ export interface BoardConfig {
   followUpIntervalHours?: number
   maxAttachmentSizeMb?: number
   maxVideoSizeMb?: number
+  publicBaseUrl?: string
 }
 
 export interface TicketCard {

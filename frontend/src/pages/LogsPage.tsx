@@ -75,6 +75,7 @@ export default function LogsPage({ canClear }: { canClear: boolean }) {
                 { value: 'Email', label: 'Email' },
                 { value: 'WhatsApp', label: 'WhatsApp' },
                 { value: 'Ticket', label: 'Tiket' },
+                { value: 'Backup', label: 'Backup Agent' },
                 { value: 'Auth', label: 'Auth / Login' },
                 { value: 'Config', label: 'Konfigurasi' },
               ]}

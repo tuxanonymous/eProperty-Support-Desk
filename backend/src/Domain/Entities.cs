@@ -121,7 +121,12 @@ public static class PermissionCatalog
         new("user.manage", "User & RBAC", "Kelola Manajemen User"),
         new("role.manage", "User & RBAC", "Kelola Role & Hak Akses"),
         new("config.manage", "Konfigurasi", "Kelola Board, SLA, Kategori & Upload"),
-        new("log.view", "Konfigurasi", "Lihat Log Aktivitas Sistem")
+        new("log.view", "Konfigurasi", "Lihat Log Aktivitas Sistem"),
+        new("dashboard.view", "Dashboard & Report", "Lihat Dashboard Statistik"),
+        new("report.view", "Dashboard & Report", "Lihat & Export Report Bulanan"),
+        new("report.send", "Dashboard & Report", "Kirim Report Bulanan via Email & WA"),
+        new("backup.view", "Backup Monitor", "Pantau Status & Log Backup Client"),
+        new("backup.control", "Backup Monitor", "Kelola Agent, Trigger Backup & Update")
     ];
 
     public static readonly string[] AllKeys = All.Select(x => x.Key).ToArray();
@@ -138,11 +143,51 @@ public sealed class SystemLog
 {
     public Guid Id { get; set; } = Guid.NewGuid();
     public DateTimeOffset CreatedAtUtc { get; set; } = DateTimeOffset.UtcNow;
-    public string Category { get; set; } = "System"; // Email | WhatsApp | Auth | Ticket | Config | RBAC
+    public string Category { get; set; } = "System"; // Email | WhatsApp | Auth | Ticket | Config | RBAC | Backup
     public string Level { get; set; } = "Info"; // Info | Success | Error
     public string ActorName { get; set; } = "";
     public string Target { get; set; } = "";
     public string Message { get; set; } = "";
+}
+
+public sealed class BackupAgentNode : BaseEntity
+{
+    public Guid? ClientId { get; set; }
+    public string ServerName { get; set; } = "";
+    public string ApiKey { get; set; } = "";
+    public string AgentVersion { get; set; } = "";
+    public double DriveFreeSpaceGb { get; set; }
+    public double DriveTotalSpaceGb { get; set; }
+    public string LastBackupStatus { get; set; } = "Pending";
+    public DateTimeOffset? LastBackupTimeUtc { get; set; }
+    public string LastErrorMessage { get; set; } = "";
+    public DateTimeOffset? LastHeartbeatUtc { get; set; }
+}
+
+public sealed class BackupAgentLog
+{
+    public Guid Id { get; set; } = Guid.NewGuid();
+    public Guid NodeId { get; set; }
+    public string DatabaseName { get; set; } = "";
+    public string Status { get; set; } = "";
+    public string BackupType { get; set; } = "";
+    public DateTimeOffset StartTimeUtc { get; set; }
+    public int DurationSec { get; set; }
+    public long FileSizeBytes { get; set; }
+    public string ErrorMessage { get; set; } = "";
+    public DateTimeOffset CreatedAtUtc { get; set; } = DateTimeOffset.UtcNow;
+}
+
+public sealed class BackupAgentCommand
+{
+    public Guid Id { get; set; } = Guid.NewGuid();
+    public Guid NodeId { get; set; }
+    public string CommandType { get; set; } = ""; // RunBackup | SelfUpdate
+    public string Status { get; set; } = "Pending"; // Pending | Dispatched | Completed | Failed
+    public string CreatedByName { get; set; } = "";
+    public string ResultMessage { get; set; } = "";
+    public DateTimeOffset CreatedAtUtc { get; set; } = DateTimeOffset.UtcNow;
+    public DateTimeOffset? ExecutedAtUtc { get; set; }
 }
 
 public sealed class TicketChecklistItem : BaseEntity

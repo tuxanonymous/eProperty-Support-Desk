@@ -1,11 +1,11 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
-import { Columns3, Flag, Mail, MessageCircle, Pencil, Plus, Search, Send, SlidersHorizontal, Tag, Trash2 } from 'lucide-react'
+import { Columns3, Flag, Globe, Mail, MessageCircle, Pencil, Plus, Search, Send, SlidersHorizontal, Tag, Trash2 } from 'lucide-react'
 import { FormModal } from '@/shared/components/FormModal'
 import type { BoardConfig, BoardStage, CategoryConfig, PriorityConfig } from '@/types'
 
-export type ConfigTab = 'stages' | 'priorities' | 'categories' | 'notifications'
+export type ConfigTab = 'stages' | 'priorities' | 'categories' | 'notifications' | 'server'
 
 interface NotificationSettings {
   emailEnabled: boolean
@@ -50,6 +50,7 @@ export default function ConfigPage({ section = 'stages' }: { section?: ConfigTab
   const [fuHoursInput, setFuHoursInput] = useState('')
   const [maxMbInput, setMaxMbInput] = useState('')
   const [maxVidMbInput, setMaxVidMbInput] = useState('')
+  const [publicUrlInput, setPublicUrlInput] = useState<string | null>(null)
 
   // Notification (Email & WA) state
   const [emailEnabled, setEmailEnabled] = useState(false)
@@ -273,6 +274,19 @@ export default function ConfigPage({ section = 'stages' }: { section?: ConfigTab
     onSuccess: () => { toast.success('Batas ukuran lampiran diperbarui'); setMaxMbInput(''); setMaxVidMbInput(''); refresh() },
   })
 
+  const savePublicUrl = useMutation({
+    mutationFn: async () => {
+      const val = (publicUrlInput ?? cfg?.publicBaseUrl ?? '').trim()
+      const res = await fetch('/api/v1/config/public-url', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ publicBaseUrl: val }),
+      })
+      if (!res.ok) throw new Error('Gagal menyimpan URL Publik')
+    },
+    onSuccess: () => { toast.success('URL Publik sistem diperbarui'); setPublicUrlInput(null); refresh() },
+  })
+
   const saveNotifications = useMutation({
     mutationFn: async () => {
       const res = await fetch('/api/v1/config/notifications', {
@@ -344,6 +358,7 @@ export default function ConfigPage({ section = 'stages' }: { section?: ConfigTab
           {activeTab === 'priorities' && `Total ${cfg?.priorities.length ?? 0} level prioritas & SLA`}
           {activeTab === 'categories' && `Total ${cfg?.categories.length ?? 0} kategori / modul issue`}
           {activeTab === 'notifications' && 'Konfigurasi gateway pengiriman report & notifikasi otomatis'}
+          {activeTab === 'server' && 'Konfigurasi domain/IP publik sistem untuk Backup Agent & layanan server'}
         </div>
 
         {activeTab === 'stages' && (
@@ -719,6 +734,42 @@ export default function ConfigPage({ section = 'stages' }: { section?: ConfigTab
               {saveNotifications.isPending ? 'Menyimpan...' : 'Simpan Pengaturan Email & WhatsApp'}
             </button>
           </div>
+        </div>
+      ) : activeTab === 'server' ? (
+        <div className="max-w-2xl rounded-2xl border border-[var(--border)] bg-[var(--card)] p-5 shadow-xs">
+          <div className="mb-4 flex items-center gap-2.5 border-b border-[var(--border)] pb-3">
+            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-blue-50 text-blue-600">
+              <Globe className="h-4 w-4" />
+            </div>
+            <div>
+              <div className="text-sm font-bold">URL Publik Sistem (Domain / IP)</div>
+              <div className="text-[11px] text-[var(--muted-foreground)]">
+                Dipakai untuk Heartbeat URL Backup Agent &amp; tautan aktivasi akun di email. Kosongkan untuk otomatis mengikuti host browser.
+              </div>
+            </div>
+          </div>
+
+          <form onSubmit={(e) => { e.preventDefault(); savePublicUrl.mutate() }} className="space-y-4">
+            <div>
+              <label className="mb-1.5 block text-xs font-semibold">Public Base URL</label>
+              <input
+                type="url"
+                value={publicUrlInput ?? (cfg?.publicBaseUrl ?? '')}
+                onChange={(e) => setPublicUrlInput(e.target.value)}
+                placeholder="https://support.epro.co.id atau http://103.133.21.140:9090"
+                className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2 font-mono text-xs"
+              />
+            </div>
+            <div className="flex justify-end">
+              <button
+                type="submit"
+                disabled={savePublicUrl.isPending}
+                className="cursor-pointer rounded-xl bg-[var(--primary)] px-4 py-2 text-xs font-semibold text-white hover:bg-[var(--primary-hover)] disabled:opacity-50"
+              >
+                {savePublicUrl.isPending ? 'Menyimpan...' : 'Simpan Pengaturan Server'}
+              </button>
+            </div>
+          </form>
         </div>
       ) : (
         <div className="space-y-4 rounded-2xl border border-[var(--border)] bg-[var(--card)] p-5 shadow-xs">

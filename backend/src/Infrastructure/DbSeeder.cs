@@ -33,7 +33,8 @@ public static class DbSeeder
                     {
                         "ticket.create", "ticket.edit", "ticket.move", "ticket.assign",
                         "ticket.internal_note", "ticket.archive", "ticket.attachment_delete",
-                        "client.view", "client.manage"
+                        "client.view", "client.manage", "dashboard.view", "report.view", "report.send",
+                        "backup.view", "backup.control"
                     })
                 },
                 new()

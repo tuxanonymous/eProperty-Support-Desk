@@ -3,6 +3,9 @@ using MailKit.Net.Smtp;
 using MailKit.Security;
 using MimeKit;
 using MimeKit.Utils;
+using QuestPDF.Fluent;
+using QuestPDF.Helpers;
+using QuestPDF.Infrastructure;
 using System.Security.Cryptography;
 using System.Text.Json;
 using Microsoft.AspNetCore.Authentication;
@@ -18,6 +21,7 @@ var builder = WebApplication.CreateBuilder(new WebApplicationOptions
     Args = args,
     ContentRootPath = AppContext.BaseDirectory
 });
+QuestPDF.Settings.License = LicenseType.Community;
 
 builder.Host.UseWindowsService(o => o.ServiceName = "EpropertyTicketDesk");
 builder.WebHost.ConfigureKestrel(k => k.Limits.MaxRequestBodySize = 104_857_600);
@@ -131,14 +135,14 @@ static string BuildOtpAuthUri(string username, string secret)
 static bool IsStrongPassword(string p)
     => p.Length >= 8 && p.Any(char.IsUpper) && p.Any(char.IsLower) && p.Any(char.IsDigit) && p.Any(c => !char.IsLetterOrDigit(c));
 
-static string BuildEmailShellHtml(string title, string badgeText, string bodyHtml) => $$"""
+static string BuildEmailShellHtml(string title, string badgeText, string bodyHtml, int maxWidth = 560) => $$"""
 <!doctype html>
 <html lang="id">
 <body style="margin:0;padding:0;background-color:#f1f5f9;font-family:'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#0f172a;">
   <table width="100%" cellpadding="0" cellspacing="0" style="padding:32px 16px;">
     <tr>
       <td align="center">
-        <table width="100%" cellpadding="0" cellspacing="0" style="max-width:560px;background:#ffffff;border-radius:16px;overflow:hidden;border:1px solid #e2e8f0;box-shadow:0 4px 12px rgba(15,23,42,0.06);">
+        <table width="100%" cellpadding="0" cellspacing="0" style="max-width:{{maxWidth}}px;background:#ffffff;border-radius:16px;overflow:hidden;border:1px solid #e2e8f0;box-shadow:0 4px 12px rgba(15,23,42,0.06);">
           <tr>
             <td style="background:#0f172a;padding:24px 28px;">
               <table width="100%" cellpadding="0" cellspacing="0">
@@ -213,7 +217,8 @@ static async Task<(bool Ok, string Message)> SendSmtpEmailAsync(
     string subject,
     string body,
     bool requireEnabled = false,
-    string? htmlBody = null)
+    string? htmlBody = null,
+    IEnumerable<(string FileName, string ContentType, byte[] Data)>? attachments = null)
 {
     var dict = await db.SystemSettings.AsNoTracking().ToDictionaryAsync(x => x.Key, x => x.Value);
     if (requireEnabled && dict.GetValueOrDefault("EmailEnabled", "false") != "true")
@@ -239,6 +244,11 @@ static async Task<(bool Ok, string Message)> SendSmtpEmailAsync(
         msg.Subject = subject;
         var builder = new BodyBuilder { TextBody = body };
         if (!string.IsNullOrWhiteSpace(htmlBody)) builder.HtmlBody = htmlBody;
+        if (attachments != null)
+        {
+            foreach (var att in attachments)
+                builder.Attachments.Add(att.FileName, att.Data, ContentType.Parse(att.ContentType));
+        }
         msg.Body = builder.ToMessageBody();
 
         var secure = !ssl ? SecureSocketOptions.None
@@ -484,8 +494,23 @@ app.MapGet("/api/v1/config/board", async (TicketDbContext db) =>
     int maxAttachmentSizeMb = maxMbSetting != null && int.TryParse(maxMbSetting.Value, out var mb) ? mb : 5;
     var maxVidSetting = await db.SystemSettings.AsNoTracking().FirstOrDefaultAsync(x => x.Key == "MaxVideoSizeMb");
     int maxVideoSizeMb = maxVidSetting != null && int.TryParse(maxVidSetting.Value, out var vmb) ? vmb : 20;
+    var pubUrlSetting = await db.SystemSettings.AsNoTracking().FirstOrDefaultAsync(x => x.Key == "PublicBaseUrl");
+    string publicBaseUrl = pubUrlSetting?.Value ?? "";
 
-    return Results.Ok(new { stages, priorities, categories, assignees, followUpIntervalHours, maxAttachmentSizeMb, maxVideoSizeMb });
+    return Results.Ok(new { stages, priorities, categories, assignees, followUpIntervalHours, maxAttachmentSizeMb, maxVideoSizeMb, publicBaseUrl });
+}).RequireAuthorization();
+
+app.MapPut("/api/v1/config/public-url", async (PublicUrlReq req, ClaimsPrincipal u, TicketDbContext db) =>
+{
+    var access = await GetAccessAsync(u, db);
+    if (!access.Has("config.manage")) return Results.Forbid();
+    var val = (req.PublicBaseUrl ?? "").Trim().TrimEnd('/');
+    var item = await db.SystemSettings.FirstOrDefaultAsync(x => x.Key == "PublicBaseUrl");
+    if (item == null) db.SystemSettings.Add(new SystemSetting { Key = "PublicBaseUrl", Value = val, Description = "Base URL publik (domain/IP) untuk Backup Agent & Email Aktivasi" });
+    else item.Value = val;
+    await db.SaveChangesAsync();
+    await AddLogAsync(db, "Config", "Info", GetActorName(u), "PublicBaseUrl", string.IsNullOrEmpty(val) ? "Dikosongkan (pakai host request)" : val);
+    return Results.Ok(new { publicBaseUrl = val });
 }).RequireAuthorization();
 
 app.MapPut("/api/v1/config/attachments", async (AttachmentConfigReq req, ClaimsPrincipal u, TicketDbContext db) =>
@@ -1107,7 +1132,9 @@ app.MapPost("/api/v1/users", async (UserReq req, ClaimsPrincipal u, TicketDbCont
     string? emailError = null;
     if (shouldSendConfirm)
     {
-        var activateUrl = $"{http.Request.Scheme}://{http.Request.Host}/activate?token={user.EmailConfirmToken}";
+        var pubUrl = await db.SystemSettings.AsNoTracking().Where(s => s.Key == "PublicBaseUrl").Select(s => s.Value).FirstOrDefaultAsync();
+        var baseUrl = !string.IsNullOrWhiteSpace(pubUrl) ? pubUrl.TrimEnd('/') : $"{http.Request.Scheme}://{http.Request.Host}";
+        var activateUrl = $"{baseUrl}/activate?token={user.EmailConfirmToken}";
         var body = $"Halo {user.FullName},\n\nAkun eProperty TicketDesk Anda telah dibuat:\n- Username: {user.Username}\n- Role: {user.Role}\n\nSilakan klik tautan berikut untuk mengonfirmasi email dan mengaktifkan MFA (berlaku 24 jam):\n{activateUrl}\n\nTerima kasih,\neProperty Support Desk";
         var html = BuildActivationEmailHtml(user.FullName, user.Username, user.Role, activateUrl);
         var (ok, msg) = await SendSmtpEmailAsync(db, GetActorName(u), user.Email, "[eProperty TicketDesk] Aktivasi Akun & Setup MFA", body, htmlBody: html);
@@ -1131,7 +1158,9 @@ app.MapPost("/api/v1/users/{id:guid}/resend-confirmation", async (Guid id, Claim
     user.EmailConfirmExpiresUtc = DateTimeOffset.UtcNow.AddHours(24);
     await db.SaveChangesAsync();
 
-    var activateUrl = $"{http.Request.Scheme}://{http.Request.Host}/activate?token={user.EmailConfirmToken}";
+    var pubUrl = await db.SystemSettings.AsNoTracking().Where(s => s.Key == "PublicBaseUrl").Select(s => s.Value).FirstOrDefaultAsync();
+    var baseUrl = !string.IsNullOrWhiteSpace(pubUrl) ? pubUrl.TrimEnd('/') : $"{http.Request.Scheme}://{http.Request.Host}";
+    var activateUrl = $"{baseUrl}/activate?token={user.EmailConfirmToken}";
     var body = $"Halo {user.FullName},\n\nSilakan klik tautan berikut untuk mengonfirmasi email dan setup MFA akun Anda (berlaku 24 jam):\n{activateUrl}\n\nUsername: {user.Username}\n\nTerima kasih,\neProperty Support Desk";
     var html = BuildActivationEmailHtml(user.FullName, user.Username, user.Role, activateUrl);
     var (ok, msg) = await SendSmtpEmailAsync(db, GetActorName(u), user.Email, "[eProperty TicketDesk] Aktivasi Akun & Setup MFA", body, requireEnabled: true, htmlBody: html);
@@ -1809,10 +1838,1017 @@ app.MapDelete("/api/v1/attachments/{attachmentId:guid}", async (Guid attachmentI
     return Results.Ok();
 }).RequireAuthorization();
 
+// --- DASHBOARD & MONTHLY REPORT ---
+static (int Year, int Month) ParseYearMonth(string? monthStr)
+{
+    if (!string.IsNullOrWhiteSpace(monthStr) &&
+        DateTime.TryParseExact(monthStr.Trim() + "-01", "yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None, out var dt))
+        return (dt.Year, dt.Month);
+    var now = DateTimeOffset.UtcNow.ToOffset(TimeSpan.FromHours(7));
+    return (now.Year, now.Month);
+}
+
+app.MapGet("/api/v1/dashboard", async (string? month, Guid? clientId, ClaimsPrincipal u, TicketDbContext db) =>
+{
+    var access = await GetAccessAsync(u, db);
+    if (!access.IsClientScope && !access.Has("dashboard.view")) return Results.Forbid();
+
+    var (year, m) = ParseYearMonth(month);
+    var startUtc = new DateTimeOffset(year, m, 1, 0, 0, 0, TimeSpan.FromHours(7)).ToUniversalTime();
+    var endUtc = startUtc.AddMonths(1);
+    var nowUtc = DateTimeOffset.UtcNow;
+
+    var q = db.Tickets.AsNoTracking().Where(t => !t.IsArchived);
+    if (access.IsClientScope)
+    {
+        var cid = GetClientId(u);
+        q = cid.HasValue ? q.Where(t => t.ClientId == cid.Value) : q.Where(_ => false);
+    }
+    else if (clientId.HasValue)
+    {
+        q = q.Where(t => t.ClientId == clientId.Value);
+    }
+
+    var allActiveScopeTickets = await q.ToListAsync();
+    var periodTickets = allActiveScopeTickets.Where(t => t.CreatedAtUtc >= startUtc && t.CreatedAtUtc < endUtc).ToList();
+
+    var stages = await db.BoardStages.AsNoTracking().OrderBy(s => s.SortOrder).ToListAsync();
+    var priorities = await db.Priorities.AsNoTracking().OrderBy(p => p.SortOrder).ToListAsync();
+    var categories = await db.Categories.AsNoTracking().ToDictionaryAsync(c => c.Id);
+    var users = await db.Users.AsNoTracking().ToDictionaryAsync(x => x.Id, x => x.FullName);
+    var clients = await db.Clients.AsNoTracking().ToDictionaryAsync(x => x.Id, x => x.Name);
+
+    var stageMap = stages.ToDictionary(s => s.Id);
+    var prioMap = priorities.ToDictionary(p => p.Id);
+
+    bool IsClosed(Ticket t) => stageMap.TryGetValue(t.StageId, out var st) && st.IsClosedStage;
+    bool IsWaiting(Ticket t) => stageMap.TryGetValue(t.StageId, out var st) && st.IsWaitingClientStage;
+    bool IsCanceled(Ticket t) => stageMap.TryGetValue(t.StageId, out var st) && st.Name.Contains("Cancel", StringComparison.OrdinalIgnoreCase);
+
+    var openTickets = allActiveScopeTickets.Where(t => !IsClosed(t)).ToList();
+    var overdueTickets = openTickets
+        .Where(t => t.DueDateUtc.HasValue && t.DueDateUtc.Value < nowUtc)
+        .OrderBy(t => t.DueDateUtc)
+        .Take(10)
+        .Select(t =>
+        {
+            stageMap.TryGetValue(t.StageId, out var st);
+            prioMap.TryGetValue(t.PriorityId, out var pr);
+            return new
+            {
+                t.Id,
+                t.TicketKey,
+                t.Title,
+                clientName = clients.GetValueOrDefault(t.ClientId, "-"),
+                stageName = st?.Name ?? "-",
+                priorityName = pr?.Name ?? "-",
+                priorityColor = pr?.ColorHex ?? "#64748b",
+                assigneeName = t.AssigneeId.HasValue ? users.GetValueOrDefault(t.AssigneeId.Value, "-") : "Unassigned",
+                t.DueDateUtc,
+                overdueHours = Math.Round((nowUtc - t.DueDateUtc!.Value).TotalHours, 1)
+            };
+        }).ToList();
+
+    var closedInPeriod = periodTickets.Where(t => IsClosed(t) && !IsCanceled(t)).ToList();
+    var slaEvaluated = periodTickets.Where(t => t.DueDateUtc.HasValue && !IsCanceled(t)).ToList();
+    var slaOnTimeCount = slaEvaluated.Count(t =>
+        t.ResolvedAtUtc.HasValue ? t.ResolvedAtUtc.Value <= t.DueDateUtc!.Value : nowUtc <= t.DueDateUtc!.Value);
+    double slaCompliancePct = slaEvaluated.Count > 0 ? Math.Round(100.0 * slaOnTimeCount / slaEvaluated.Count, 1) : 100.0;
+
+    var avgResolveHours = closedInPeriod.Where(t => t.ResolvedAtUtc.HasValue).Select(t => (t.ResolvedAtUtc!.Value - t.CreatedAtUtc).TotalHours).ToList();
+
+    var stageBreakdown = stages.Select(s => new
+    {
+        s.Id,
+        s.Name,
+        s.ColorHex,
+        s.IsClosedStage,
+        count = allActiveScopeTickets.Count(t => t.StageId == s.Id)
+    }).ToList();
+
+    var priorityBreakdown = priorities.Select(p => new
+    {
+        p.Id,
+        p.Name,
+        p.ColorHex,
+        count = periodTickets.Count(t => t.PriorityId == p.Id)
+    }).ToList();
+
+    var topCategories = periodTickets
+        .GroupBy(t => t.CategoryId)
+        .Select(g =>
+        {
+            var cat = g.Key.HasValue && categories.TryGetValue(g.Key.Value, out var c) ? c : null;
+            return new { name = cat?.Name ?? "Tanpa Kategori", colorHex = cat?.ColorHex ?? "#64748b", count = g.Count() };
+        })
+        .OrderByDescending(x => x.count)
+        .Take(8)
+        .ToList();
+
+    var picWorkload = allActiveScopeTickets
+        .Where(t => t.AssigneeId.HasValue)
+        .GroupBy(t => t.AssigneeId!.Value)
+        .Select(g => new
+        {
+            assigneeId = g.Key,
+            assigneeName = users.GetValueOrDefault(g.Key, "Unknown"),
+            openCount = g.Count(t => !IsClosed(t)),
+            closedPeriodCount = g.Count(t => t.CreatedAtUtc >= startUtc && t.CreatedAtUtc < endUtc && IsClosed(t) && !IsCanceled(t)),
+            overdueCount = g.Count(t => !IsClosed(t) && t.DueDateUtc.HasValue && t.DueDateUtc.Value < nowUtc)
+        })
+        .OrderByDescending(x => x.openCount)
+        .ThenByDescending(x => x.closedPeriodCount)
+        .ToList();
+
+    var daysInMonth = DateTime.DaysInMonth(year, m);
+    var tzOffset = TimeSpan.FromHours(7);
+    var dailyTrend = Enumerable.Range(1, daysInMonth).Select(day =>
+    {
+        var dayLabel = $"{day:D2}";
+        var created = periodTickets.Count(t => t.CreatedAtUtc.ToOffset(tzOffset).Day == day);
+        var closed = allActiveScopeTickets.Count(t =>
+            t.ResolvedAtUtc.HasValue &&
+            !IsCanceled(t) &&
+            IsClosed(t) &&
+            t.ResolvedAtUtc.Value.ToOffset(tzOffset).Year == year &&
+            t.ResolvedAtUtc.Value.ToOffset(tzOffset).Month == m &&
+            t.ResolvedAtUtc.Value.ToOffset(tzOffset).Day == day);
+        return new { day = dayLabel, created, closed };
+    }).ToList();
+
+    return Results.Ok(new
+    {
+        month = $"{year:D4}-{m:D2}",
+        summary = new
+        {
+            totalPeriod = periodTickets.Count,
+            closedPeriod = closedInPeriod.Count,
+            canceledPeriod = periodTickets.Count(IsCanceled),
+            openTotal = openTickets.Count,
+            waitingClientTotal = openTickets.Count(IsWaiting),
+            overdueTotal = openTickets.Count(t => t.DueDateUtc.HasValue && t.DueDateUtc.Value < nowUtc),
+            slaCompliancePct,
+            avgResolutionHours = avgResolveHours.Count > 0 ? Math.Round(avgResolveHours.Average(), 1) : 0
+        },
+        dailyTrend,
+        stageBreakdown,
+        priorityBreakdown,
+        topCategories,
+        picWorkload,
+        overdueTickets
+    });
+}).RequireAuthorization();
+
+static async Task<MonthlyReportResult?> BuildMonthlyReportAsync(TicketDbContext db, Guid clientId, string? monthStr)
+{
+    var client = await db.Clients.AsNoTracking().FirstOrDefaultAsync(c => c.Id == clientId);
+    if (client == null) return null;
+
+    var (year, m) = ParseYearMonth(monthStr);
+    var startUtc = new DateTimeOffset(year, m, 1, 0, 0, 0, TimeSpan.FromHours(7)).ToUniversalTime();
+    var endUtc = startUtc.AddMonths(1);
+    var nowUtc = DateTimeOffset.UtcNow;
+
+    var tickets = await db.Tickets.AsNoTracking()
+        .Where(t => !t.IsArchived && t.ClientId == clientId && t.CreatedAtUtc >= startUtc && t.CreatedAtUtc < endUtc)
+        .OrderByDescending(t => t.CreatedAtUtc)
+        .ToListAsync();
+
+    var stages = await db.BoardStages.AsNoTracking().ToDictionaryAsync(s => s.Id);
+    var priorities = await db.Priorities.AsNoTracking().ToDictionaryAsync(p => p.Id);
+    var categories = await db.Categories.AsNoTracking().ToDictionaryAsync(c => c.Id);
+    var users = await db.Users.AsNoTracking().ToDictionaryAsync(u => u.Id, u => u.FullName);
+
+    var rows = tickets.Select(t =>
+    {
+        stages.TryGetValue(t.StageId, out var st);
+        priorities.TryGetValue(t.PriorityId, out var pr);
+        var cat = t.CategoryId.HasValue && categories.TryGetValue(t.CategoryId.Value, out var cVal) ? cVal : null;
+        var isClosed = st?.IsClosedStage == true;
+        var isCanceled = st?.Name.Contains("Cancel", StringComparison.OrdinalIgnoreCase) == true;
+        var slaStatus = isCanceled ? "Canceled"
+            : !t.DueDateUtc.HasValue ? "N/A"
+            : (t.ResolvedAtUtc.HasValue ? t.ResolvedAtUtc.Value <= t.DueDateUtc.Value : nowUtc <= t.DueDateUtc.Value) ? "On Time"
+            : "Overdue";
+
+        return new MonthlyReportRow(
+            t.TicketKey,
+            t.Title,
+            cat?.Name ?? "-",
+            pr?.Name ?? "-",
+            pr?.ColorHex ?? "#64748b",
+            st?.Name ?? "-",
+            st?.ColorHex ?? "#64748b",
+            isClosed,
+            isCanceled,
+            t.AssigneeId.HasValue ? users.GetValueOrDefault(t.AssigneeId.Value, "-") : "Unassigned",
+            t.ReporterName,
+            t.CreatedAtUtc,
+            t.ResolvedAtUtc,
+            slaStatus
+        );
+    }).ToList();
+
+    var closedCount = rows.Count(r => r.IsClosed && !r.IsCanceled);
+    var canceledCount = rows.Count(r => r.IsCanceled);
+    var openCount = rows.Count(r => !r.IsClosed);
+    var slaRows = rows.Where(r => r.SlaStatus is "On Time" or "Overdue").ToList();
+    var onTimeCount = slaRows.Count(r => r.SlaStatus == "On Time");
+    var slaPct = slaRows.Count > 0 ? Math.Round(100.0 * onTimeCount / slaRows.Count, 1) : 100.0;
+    var resolvedHours = rows.Where(r => r.ResolvedAtUtc.HasValue && !r.IsCanceled).Select(r => (r.ResolvedAtUtc!.Value - r.CreatedAtUtc).TotalHours).ToList();
+    var avgHours = resolvedHours.Count > 0 ? Math.Round(resolvedHours.Average(), 1) : 0;
+
+    var byCategory = rows.GroupBy(r => r.CategoryName)
+        .Select(g => new NameCount(g.Key, g.Count()))
+        .OrderByDescending(x => x.Count)
+        .ToList();
+
+    var periodLabel = new DateTime(year, m, 1).ToString("MMMM yyyy", new System.Globalization.CultureInfo("id-ID"));
+    return new MonthlyReportResult(
+        client.Id,
+        client.Code,
+        client.Name,
+        ResolvePics(client),
+        $"{year:D4}-{m:D2}",
+        periodLabel,
+        rows.Count,
+        closedCount,
+        openCount,
+        canceledCount,
+        slaPct,
+        avgHours,
+        byCategory,
+        rows
+    );
+}
+
+app.MapGet("/api/v1/reports/monthly", async (Guid? clientId, string? month, ClaimsPrincipal u, TicketDbContext db) =>
+{
+    var access = await GetAccessAsync(u, db);
+    if (!access.IsClientScope && !access.Has("report.view")) return Results.Forbid();
+
+    var targetClientId = access.IsClientScope ? (GetClientId(u) ?? Guid.Empty) : (clientId ?? Guid.Empty);
+    if (targetClientId == Guid.Empty) return Results.BadRequest(new { message = "Project wajib dipilih." });
+
+    var report = await BuildMonthlyReportAsync(db, targetClientId, month);
+    return report == null ? Results.NotFound(new { message = "Project tidak ditemukan." }) : Results.Ok(report);
+}).RequireAuthorization();
+
+static byte[] GenerateMonthlyReportCsv(MonthlyReportResult report)
+{
+    static string Esc(string v) => $"\"{(v ?? "").Replace("\"", "\"\"")}\"";
+    var sb = new System.Text.StringBuilder();
+    sb.AppendLine("Ticket Key,Judul,Kategori,Prioritas,Status,PIC,Pelapor,Tanggal Masuk,Tanggal Selesai,Status SLA");
+    foreach (var r in report.Rows)
+    {
+        sb.AppendLine(string.Join(",",
+            Esc(r.TicketKey),
+            Esc(r.Title),
+            Esc(r.CategoryName),
+            Esc(r.PriorityName),
+            Esc(r.StageName),
+            Esc(r.AssigneeName),
+            Esc(r.ReporterName),
+            Esc(r.CreatedAtUtc.ToOffset(TimeSpan.FromHours(7)).ToString("dd/MM/yyyy HH:mm")),
+            Esc(r.ResolvedAtUtc.HasValue ? r.ResolvedAtUtc.Value.ToOffset(TimeSpan.FromHours(7)).ToString("dd/MM/yyyy HH:mm") : "-"),
+            Esc(r.SlaStatus)));
+    }
+    var utf8 = System.Text.Encoding.UTF8.GetBytes(sb.ToString());
+    return [0xEF, 0xBB, 0xBF, .. utf8];
+}
+
+static string BuildBrandLogoSvg() => """
+<svg width="44" height="44" viewBox="0 0 38 38" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <rect width="38" height="38" rx="10" fill="#132B5E" stroke="#3B82F6" stroke-opacity="0.45" />
+  <path d="M9 28V15.5L16.5 11V28H9Z" fill="#93C5FD" />
+  <path d="M18.5 28V9.5L29 14V28H18.5Z" fill="#60A5FA" />
+  <rect x="11.5" y="17.5" width="2.5" height="2.5" rx="0.5" fill="#132B5E" />
+  <rect x="11.5" y="21.5" width="2.5" height="2.5" rx="0.5" fill="#132B5E" />
+  <rect x="21" y="15" width="2.5" height="2.5" rx="0.5" fill="#132B5E" />
+  <rect x="24.8" y="15" width="2.5" height="2.5" rx="0.5" fill="#132B5E" />
+  <rect x="21" y="19.5" width="2.5" height="2.5" rx="0.5" fill="#132B5E" />
+  <rect x="24.8" y="19.5" width="2.5" height="2.5" rx="0.5" fill="#132B5E" />
+  <circle cx="28" cy="10.5" r="4.5" fill="#FDE68A" stroke="#132B5E" stroke-width="1.5" />
+</svg>
+""";
+
+static string BuildModuleDonutSvg(List<NameCount> items, int total)
+{
+    string[] palette = ["#2563eb", "#0d9488", "#7c3aed", "#ea580c", "#db2777", "#0284c7", "#ca8a04", "#475569"];
+    const double cx = 70, cy = 70, rOut = 60, rIn = 38;
+    var sb = new System.Text.StringBuilder();
+    sb.Append("""<svg width="140" height="140" viewBox="0 0 140 140" xmlns="http://www.w3.org/2000/svg">""");
+    if (total <= 0 || items.Count == 0)
+    {
+        sb.Append("""<circle cx="70" cy="70" r="49" fill="none" stroke="#e2e8f0" stroke-width="22"/>""");
+    }
+    else
+    {
+        double angle = -Math.PI / 2;
+        for (int i = 0; i < items.Count; i++)
+        {
+            var frac = (double)items[i].Count / total;
+            var sweep = frac * 2 * Math.PI;
+            var color = palette[i % palette.Length];
+            if (items.Count == 1)
+            {
+                sb.Append($"""<circle cx="70" cy="70" r="49" fill="none" stroke="{color}" stroke-width="22"/>""");
+                break;
+            }
+            var gap = 0.03;
+            var a1 = angle + gap / 2;
+            var a2 = angle + sweep - gap / 2;
+            if (a2 > a1)
+            {
+                double x1o = cx + rOut * Math.Cos(a1), y1o = cy + rOut * Math.Sin(a1);
+                double x2o = cx + rOut * Math.Cos(a2), y2o = cy + rOut * Math.Sin(a2);
+                double x2i = cx + rIn * Math.Cos(a2), y2i = cy + rIn * Math.Sin(a2);
+                double x1i = cx + rIn * Math.Cos(a1), y1i = cy + rIn * Math.Sin(a1);
+                int large = (a2 - a1) > Math.PI ? 1 : 0;
+                sb.Append(string.Create(System.Globalization.CultureInfo.InvariantCulture,
+                    $"""<path d="M {x1o:F2} {y1o:F2} A {rOut} {rOut} 0 {large} 1 {x2o:F2} {y2o:F2} L {x2i:F2} {y2i:F2} A {rIn} {rIn} 0 {large} 0 {x1i:F2} {y1i:F2} Z" fill="{color}"/>"""));
+            }
+            angle += sweep;
+        }
+    }
+    sb.Append($"""<text x="70" y="68" text-anchor="middle" font-family="Segoe UI, Arial" font-size="18" font-weight="700" fill="#0f172a">{total}</text>""");
+    sb.Append("""<text x="70" y="83" text-anchor="middle" font-family="Segoe UI, Arial" font-size="9" fill="#64748b">Tiket</text>""");
+    sb.Append("</svg>");
+    return sb.ToString();
+}
+
+static string BuildPriorityBarSvg(List<(string Name, string Color, int Count)> items)
+{
+    const int w = 250, h = 115, padL = 24, padR = 10, padT = 18, padB = 22;
+    int plotW = w - padL - padR, plotH = h - padT - padB;
+    int maxVal = Math.Max(1, items.Count > 0 ? items.Max(x => x.Count) : 1);
+    var sb = new System.Text.StringBuilder();
+    sb.Append($"""<svg width="{w}" height="{h}" viewBox="0 0 {w} {h}" xmlns="http://www.w3.org/2000/svg">""");
+
+    for (int g = 0; g <= 2; g++)
+    {
+        double y = padT + plotH * (1.0 - g / 2.0);
+        int val = (int)Math.Round(maxVal * (g / 2.0));
+        sb.Append(string.Create(System.Globalization.CultureInfo.InvariantCulture,
+            $"""<line x1="{padL}" y1="{y:F1}" x2="{w - padR}" y2="{y:F1}" stroke="#e2e8f0" stroke-dasharray="3 3"/>"""));
+        sb.Append(string.Create(System.Globalization.CultureInfo.InvariantCulture,
+            $"""<text x="{padL - 5}" y="{y + 3:F1}" text-anchor="end" font-family="Segoe UI, Arial" font-size="8" fill="#64748b">{val}</text>"""));
+    }
+
+    if (items.Count > 0)
+    {
+        double slot = (double)plotW / items.Count;
+        double barW = Math.Min(30, slot * 0.52);
+        for (int i = 0; i < items.Count; i++)
+        {
+            var it = items[i];
+            double cx = padL + slot * (i + 0.5);
+            double barH = Math.Max(2, plotH * ((double)it.Count / maxVal));
+            double x = cx - barW / 2;
+            double y = padT + plotH - barH;
+            sb.Append(string.Create(System.Globalization.CultureInfo.InvariantCulture,
+                $"""<rect x="{x:F1}" y="{y:F1}" width="{barW:F1}" height="{barH:F1}" rx="4" fill="{it.Color}"/>"""));
+            sb.Append(string.Create(System.Globalization.CultureInfo.InvariantCulture,
+                $"""<text x="{cx:F1}" y="{y - 4:F1}" text-anchor="middle" font-family="Segoe UI, Arial" font-size="9" font-weight="700" fill="#0f172a">{it.Count}</text>"""));
+            sb.Append(string.Create(System.Globalization.CultureInfo.InvariantCulture,
+                $"""<text x="{cx:F1}" y="{h - 6}" text-anchor="middle" font-family="Segoe UI, Arial" font-size="8.5" fill="#475569">{System.Net.WebUtility.HtmlEncode(it.Name)}</text>"""));
+        }
+    }
+    sb.Append("</svg>");
+    return sb.ToString();
+}
+
+static byte[] GenerateMonthlyReportPdf(MonthlyReportResult report)
+{
+    string[] palette = ["#2563eb", "#0d9488", "#7c3aed", "#ea580c", "#db2777", "#0284c7", "#ca8a04", "#475569"];
+    var docNo = $"RPT/{report.ProjectCode}/{report.Period.Replace("-", "")}";
+    var onTimeCount = report.Rows.Count(r => r.SlaStatus == "On Time");
+    var overdueCount = report.Rows.Count(r => r.SlaStatus == "Overdue");
+    var completionPct = report.TotalTickets > 0 ? Math.Round(100.0 * report.ClosedTickets / report.TotalTickets) : 0;
+
+    var prioritySummary = report.Rows
+        .GroupBy(r => new { r.PriorityName, r.PriorityColor })
+        .Select(g => (Name: g.Key.PriorityName, Color: g.Key.PriorityColor, Count: g.Count()))
+        .ToList();
+
+    var logoSvg = BuildBrandLogoSvg();
+    var donutSvg = BuildModuleDonutSvg(report.ByCategory, report.TotalTickets);
+    var barSvg = BuildPriorityBarSvg(prioritySummary);
+
+    return Document.Create(container =>
+    {
+        container.Page(page =>
+        {
+            page.Size(PageSizes.A4);
+            page.Margin(24);
+            page.DefaultTextStyle(x => x.FontSize(8.5f).FontColor("#0f172a"));
+
+            page.Header().Column(col =>
+            {
+                col.Item().PaddingBottom(10).BorderBottom(1.5f).BorderColor("#e2e8f0").Row(row =>
+                {
+                    row.RelativeItem().Row(left =>
+                    {
+                        left.ConstantItem(38).Height(38).Svg(logoSvg);
+                        left.ConstantItem(10);
+                        left.RelativeItem().Column(t =>
+                        {
+                            t.Item().Text("EPROPERTY SUPPORT DESK").FontSize(7.5f).Bold().FontColor("#2563eb");
+                            t.Item().Text("Laporan Layanan Support Bulanan").FontSize(14).Bold().FontColor("#0f172a");
+                            t.Item().Text("Service Level & Issue Resolution Report").FontSize(8).FontColor("#64748b");
+                        });
+                    });
+                    row.ConstantItem(145).Border(1).BorderColor("#e2e8f0").Background("#f8fafc").Padding(8).AlignRight().Column(right =>
+                    {
+                        right.Item().AlignRight().Text(docNo).FontSize(8).Bold().FontColor("#2563eb");
+                        right.Item().AlignRight().Text($"Periode: {report.PeriodLabel}").FontSize(8.5f).Bold().FontColor("#0f172a");
+                        right.Item().AlignRight().Text($"Tanggal Cetak: {DateTimeOffset.Now:dd/MM/yyyy}").FontSize(7.5f).FontColor("#64748b");
+                    });
+                });
+            });
+
+            page.Content().PaddingTop(12).Column(col =>
+            {
+                col.Spacing(10);
+
+                // Client & Executive Summary
+                col.Item().Row(row =>
+                {
+                    row.RelativeItem(5).Border(1).BorderColor("#e2e8f0").Background("#f8fafc").Padding(10).Column(c =>
+                    {
+                        c.Item().Text("DITUJUKAN KEPADA").FontSize(7).Bold().FontColor("#64748b");
+                        c.Item().PaddingTop(2).Text(report.ProjectName).FontSize(10.5f).Bold();
+                        c.Item().Text($"Kode Project: {report.ProjectCode}").FontSize(8).FontColor("#64748b");
+                        if (report.Pics.Count > 0)
+                        {
+                            c.Item().PaddingTop(5).BorderTop(0.5f).BorderColor("#e2e8f0").PaddingTop(4).Text("PIC Terdaftar:").FontSize(7.5f).Bold().FontColor("#334155");
+                            foreach (var p in report.Pics)
+                            {
+                                var rolePart = string.IsNullOrWhiteSpace(p.Role) ? "" : $" ({p.Role})";
+                                var contactPart = !string.IsNullOrWhiteSpace(p.Email) ? p.Email : p.WhatsApp;
+                                c.Item().Text($"{p.Name}{rolePart} · {contactPart}").FontSize(7.5f).FontColor("#475569");
+                            }
+                        }
+                    });
+                    row.ConstantItem(10);
+                    row.RelativeItem(7).Border(1).BorderColor("#bfdbfe").Background("#eff6ff").Padding(10).Column(c =>
+                    {
+                        c.Item().Text("RINGKASAN EKSEKUTIF").FontSize(7).Bold().FontColor("#1d4ed8");
+                        var topCat = report.ByCategory.Count > 0 ? $" Modul dengan laporan terbanyak adalah {report.ByCategory[0].Name} ({report.ByCategory[0].Count} tiket)." : "";
+                        c.Item().PaddingTop(3).Text(
+                            $"Selama periode {report.PeriodLabel}, tim support menerima total {report.TotalTickets} tiket untuk {report.ProjectName}. " +
+                            $"Sebanyak {report.ClosedTickets} tiket ({completionPct}%) telah selesai ditangani, {report.OpenTickets} tiket masih dalam proses penanganan, dan {report.CanceledTickets} tiket dibatalkan. " +
+                            $"Tingkat kepatuhan SLA tercatat sebesar {report.SlaCompliancePct}% ({onTimeCount} tepat waktu, {overdueCount} melewati SLA) dengan rata-rata waktu penyelesaian {report.AvgResolutionHours} jam.{topCat}")
+                            .FontSize(8).LineHeight(1.35f).FontColor("#1e293b");
+                    });
+                });
+
+                // 5 KPI Cards
+                col.Item().Row(row =>
+                {
+                    void Kpi(string label, string val, string sub, string valColor, string subColor)
+                    {
+                        row.RelativeItem().Border(1).BorderColor("#e2e8f0").Background("#f8fafc").Padding(8).Column(c =>
+                        {
+                            c.Item().Text(label).FontSize(7.5f).FontColor("#64748b");
+                            c.Item().PaddingTop(2).Text(val).FontSize(14).Bold().FontColor(valColor);
+                            c.Item().Text(sub).FontSize(6.8f).FontColor(subColor);
+                        });
+                    }
+                    Kpi("Total Tiket", report.TotalTickets.ToString(), $"Batal: {report.CanceledTickets}", "#0f172a", "#64748b");
+                    row.ConstantItem(6);
+                    Kpi("Selesai", report.ClosedTickets.ToString(), $"{completionPct}% penyelesaian", "#15803d", "#15803d");
+                    row.ConstantItem(6);
+                    Kpi("Dalam Proses", report.OpenTickets.ToString(), "Aktif berjalan", "#1d4ed8", "#64748b");
+                    row.ConstantItem(6);
+                    Kpi("Kepatuhan SLA", $"{report.SlaCompliancePct}%", $"{onTimeCount} On Time · {overdueCount} Overdue", "#2563eb", "#64748b");
+                    row.ConstantItem(6);
+                    Kpi("Rata-rata Selesai", $"{report.AvgResolutionHours}j", "Dari masuk hingga closed", "#0f172a", "#64748b");
+                });
+
+                // 2 Charts Row (Donut + Priority Bar + SLA Ratio)
+                if (report.Rows.Count > 0)
+                {
+                    col.Item().Row(row =>
+                    {
+                        row.RelativeItem().Border(1).BorderColor("#e2e8f0").Background("#f8fafc").Padding(10).Column(left =>
+                        {
+                            left.Item().PaddingBottom(6).Text("RINGKASAN PER MODUL / KATEGORI").FontSize(7.5f).Bold().FontColor("#475569");
+                            left.Item().Row(r =>
+                            {
+                                r.ConstantItem(110).Height(110).Svg(donutSvg);
+                                r.ConstantItem(8);
+                                r.RelativeItem().AlignMiddle().Column(leg =>
+                                {
+                                    leg.Spacing(4);
+                                    for (int i = 0; i < report.ByCategory.Count; i++)
+                                    {
+                                        var cat = report.ByCategory[i];
+                                        var pct = Math.Round(100.0 * cat.Count / Math.Max(1, report.TotalTickets));
+                                        var colHex = palette[i % palette.Length];
+                                        leg.Item().Row(lr =>
+                                        {
+                                            lr.ConstantItem(8).AlignMiddle().Height(8).Background(colHex);
+                                            lr.ConstantItem(5);
+                                            lr.RelativeItem().Text(cat.Name).FontSize(7.5f);
+                                            lr.ConstantItem(42).AlignRight().Text($"{cat.Count} ({pct}%)").FontSize(7.5f).Bold();
+                                        });
+                                    }
+                                });
+                            });
+                        });
+
+                        row.ConstantItem(10);
+
+                        row.RelativeItem().Border(1).BorderColor("#e2e8f0").Background("#f8fafc").Padding(10).Column(right =>
+                        {
+                            right.Item().PaddingBottom(4).Text("DISTRIBUSI TINGKAT PRIORITAS").FontSize(7.5f).Bold().FontColor("#475569");
+                            right.Item().Height(102).Svg(barSvg);
+                            right.Item().PaddingTop(6).BorderTop(0.5f).BorderColor("#e2e8f0").PaddingTop(5).Column(sla =>
+                            {
+                                sla.Item().Row(sr =>
+                                {
+                                    sr.RelativeItem().Text("Rasio Kepatuhan SLA").FontSize(7.5f).Bold().FontColor("#334155");
+                                    sr.AutoItem().Text($"{onTimeCount} On Time · {overdueCount} Overdue").FontSize(7.5f).Bold().FontColor("#475569");
+                                });
+                                if (onTimeCount + overdueCount > 0)
+                                {
+                                    var otPct = (float)onTimeCount / (onTimeCount + overdueCount);
+                                    var ovPct = 1f - otPct;
+                                    sla.Item().PaddingTop(3).Height(6).Row(bar =>
+                                    {
+                                        if (otPct > 0) bar.RelativeItem(otPct).Background("#10b981");
+                                        if (ovPct > 0) bar.RelativeItem(ovPct).Background("#f43f5e");
+                                    });
+                                }
+                            });
+                        });
+                    });
+                }
+
+                col.Item().PaddingTop(2).Text($"RINCIAN TIKET PERIODE {report.PeriodLabel.ToUpperInvariant()} ({report.Rows.Count})").FontSize(7.5f).Bold().FontColor("#475569");
+
+                col.Item().Table(table =>
+                {
+                    table.ColumnsDefinition(cols =>
+                    {
+                        cols.ConstantColumn(56);
+                        cols.RelativeColumn(3);
+                        cols.RelativeColumn(1.4f);
+                        cols.ConstantColumn(56);
+                        cols.ConstantColumn(70);
+                        cols.ConstantColumn(56);
+                        cols.ConstantColumn(52);
+                    });
+
+                    table.Header(h =>
+                    {
+                        void Th(string txt) => h.Cell().Background("#f1f5f9").BorderBottom(1).BorderColor("#cbd5e1").Padding(5).Text(txt).FontSize(7).Bold().FontColor("#475569");
+                        Th("KEY"); Th("JUDUL ISSUE"); Th("MODUL"); Th("PRIORITAS"); Th("STATUS"); Th("MASUK"); Th("SLA");
+                    });
+
+                    foreach (var r in report.Rows)
+                    {
+                        table.Cell().BorderBottom(1).BorderColor("#e2e8f0").Padding(5).Text(r.TicketKey).FontSize(7.5f).Bold().FontColor("#2563eb");
+                        table.Cell().BorderBottom(1).BorderColor("#e2e8f0").Padding(5).Column(tc =>
+                        {
+                            tc.Item().Text(r.Title).FontSize(7.5f).SemiBold();
+                            if (!string.IsNullOrWhiteSpace(r.ReporterName))
+                                tc.Item().Text($"Pelapor: {r.ReporterName}").FontSize(6.8f).FontColor("#64748b");
+                        });
+                        table.Cell().BorderBottom(1).BorderColor("#e2e8f0").Padding(5).Text(r.CategoryName).FontSize(7.5f);
+                        table.Cell().BorderBottom(1).BorderColor("#e2e8f0").Padding(5).AlignMiddle().Row(pr =>
+                            pr.AutoItem().CornerRadius(8).Background(r.PriorityColor).PaddingHorizontal(7).PaddingVertical(2.5f).Text(r.PriorityName).FontSize(6.8f).Bold().FontColor("#ffffff"));
+                        table.Cell().BorderBottom(1).BorderColor("#e2e8f0").Padding(5).AlignMiddle().Text(r.StageName).FontSize(7.5f);
+                        table.Cell().BorderBottom(1).BorderColor("#e2e8f0").Padding(5).AlignMiddle().Text(r.CreatedAtUtc.ToOffset(TimeSpan.FromHours(7)).ToString("dd/MM/yyyy")).FontSize(7);
+                        var slaBg = r.SlaStatus == "Overdue" ? "#fef2f2" : r.SlaStatus == "On Time" ? "#ecfdf5" : "#f1f5f9";
+                        var slaCol = r.SlaStatus == "Overdue" ? "#dc2626" : r.SlaStatus == "On Time" ? "#15803d" : "#475569";
+                        table.Cell().BorderBottom(1).BorderColor("#e2e8f0").Padding(5).AlignMiddle().Row(sr =>
+                            sr.AutoItem().CornerRadius(8).Background(slaBg).PaddingHorizontal(6).PaddingVertical(2.5f).Text(r.SlaStatus).FontSize(6.8f).Bold().FontColor(slaCol));
+                    }
+                });
+            });
+
+            page.Footer().AlignCenter().Text(x =>
+            {
+                x.Span("eProperty Support Desk · Dokumen dihasilkan otomatis · Halaman ").FontSize(7.5f).FontColor("#64748b");
+                x.CurrentPageNumber().FontSize(7.5f).FontColor("#64748b");
+                x.Span(" dari ").FontSize(7.5f).FontColor("#64748b");
+                x.TotalPages().FontSize(7.5f).FontColor("#64748b");
+            });
+        });
+    }).GeneratePdf();
+}
+
+app.MapPost("/api/v1/reports/monthly/send-email", async (SendReportEmailReq req, ClaimsPrincipal u, TicketDbContext db) =>
+{
+    var access = await GetAccessAsync(u, db);
+    if (access.IsClientScope || !access.Has("report.send")) return Results.Forbid();
+    if (string.IsNullOrWhiteSpace(req.ToEmail)) return Results.BadRequest(new { message = "Email tujuan wajib diisi." });
+
+    var report = await BuildMonthlyReportAsync(db, req.ClientId, req.Month);
+    if (report == null) return Results.NotFound(new { message = "Project tidak ditemukan." });
+
+    var docNo = $"RPT/{report.ProjectCode}/{report.Period.Replace("-", "")}";
+    var onTimeCount = report.Rows.Count(r => r.SlaStatus == "On Time");
+    var overdueCount = report.Rows.Count(r => r.SlaStatus == "Overdue");
+    var completionPct = report.TotalTickets > 0 ? Math.Round(100.0 * report.ClosedTickets / report.TotalTickets) : 0;
+    var picNames = report.Pics.Count > 0 ? string.Join(", ", report.Pics.Select(p => System.Net.WebUtility.HtmlEncode(p.Name))) : "-";
+
+    var catBarsHtml = string.Join("", report.ByCategory.Select(c =>
+    {
+        var pct = Math.Round(100.0 * c.Count / Math.Max(1, report.TotalTickets));
+        return $"""
+          <div style="margin-bottom:8px;">
+            <div style="font-size:12px;margin-bottom:3px;color:#0f172a;">
+              <span>{System.Net.WebUtility.HtmlEncode(c.Name)}</span>
+              <span style="float:right;font-weight:600;">{c.Count} ({pct}%)</span>
+            </div>
+            <div style="height:6px;background:#e2e8f0;border-radius:999px;overflow:hidden;">
+              <div style="height:6px;width:{pct}%;background:#2563eb;border-radius:999px;"></div>
+            </div>
+          </div>
+        """;
+    }));
+
+    var rowsHtml = string.Join("", report.Rows.Take(50).Select(r =>
+    {
+        var slaBg = r.SlaStatus == "Overdue" ? "#fef2f2" : r.SlaStatus == "On Time" ? "#ecfdf5" : "#f1f5f9";
+        var slaFg = r.SlaStatus == "Overdue" ? "#b91c1c" : r.SlaStatus == "On Time" ? "#15803d" : "#475569";
+        return $"""
+          <tr>
+            <td style="padding:9px 8px;border-bottom:1px solid #e2e8f0;font-family:monospace;font-size:12px;font-weight:700;color:#2563eb;white-space:nowrap;">{System.Net.WebUtility.HtmlEncode(r.TicketKey)}</td>
+            <td style="padding:9px 8px;border-bottom:1px solid #e2e8f0;font-size:12px;">
+              <div style="font-weight:600;color:#0f172a;">{System.Net.WebUtility.HtmlEncode(r.Title)}</div>
+              {(string.IsNullOrWhiteSpace(r.ReporterName) ? "" : $"<div style='font-size:11px;color:#64748b;'>Pelapor: {System.Net.WebUtility.HtmlEncode(r.ReporterName)}</div>")}
+            </td>
+            <td style="padding:9px 8px;border-bottom:1px solid #e2e8f0;font-size:11px;color:#334155;">{System.Net.WebUtility.HtmlEncode(r.CategoryName)}</td>
+            <td style="padding:9px 8px;border-bottom:1px solid #e2e8f0;font-size:11px;white-space:nowrap;">
+              <span style="display:inline-block;padding:2px 8px;border-radius:999px;background:{System.Net.WebUtility.HtmlEncode(r.PriorityColor)};color:#ffffff;font-weight:700;font-size:10px;">{System.Net.WebUtility.HtmlEncode(r.PriorityName)}</span>
+            </td>
+            <td style="padding:9px 8px;border-bottom:1px solid #e2e8f0;font-size:11px;white-space:nowrap;color:#334155;">{System.Net.WebUtility.HtmlEncode(r.StageName)}</td>
+            <td style="padding:9px 8px;border-bottom:1px solid #e2e8f0;font-size:11px;white-space:nowrap;color:#64748b;">{r.CreatedAtUtc.ToOffset(TimeSpan.FromHours(7)):dd/MM/yyyy}</td>
+            <td style="padding:9px 8px;border-bottom:1px solid #e2e8f0;font-size:11px;white-space:nowrap;">
+              <span style="display:inline-block;padding:2px 8px;border-radius:999px;background:{slaBg};color:{slaFg};font-weight:700;font-size:10px;">{System.Net.WebUtility.HtmlEncode(r.SlaStatus)}</span>
+            </td>
+          </tr>
+        """;
+    }));
+
+    var html = BuildEmailShellHtml($"Laporan Bulanan Support · {report.PeriodLabel}", docNo, $"""
+      <table width="100%" cellpadding="0" cellspacing="0" style="margin-bottom:16px;">
+        <tr>
+          <td style="width:48%;vertical-align:top;background:#f8fafc;border:1px solid #e2e8f0;border-radius:12px;padding:12px 14px;">
+            <div style="font-size:10px;font-weight:700;color:#64748b;text-transform:uppercase;">Ditujukan Kepada</div>
+            <div style="font-size:14px;font-weight:700;color:#0f172a;margin-top:3px;">{System.Net.WebUtility.HtmlEncode(report.ProjectName)}</div>
+            <div style="font-size:11px;color:#64748b;margin-top:2px;">Kode: {System.Net.WebUtility.HtmlEncode(report.ProjectCode)} · PIC: {picNames}</div>
+          </td>
+          <td style="width:4%;"></td>
+          <td style="width:48%;vertical-align:top;background:#eff6ff;border:1px solid #bfdbfe;border-radius:12px;padding:12px 14px;">
+            <div style="font-size:10px;font-weight:700;color:#1d4ed8;text-transform:uppercase;">Ringkasan Eksekutif</div>
+            <div style="font-size:12px;line-height:1.5;color:#1e293b;margin-top:3px;">
+              Periode <strong>{System.Net.WebUtility.HtmlEncode(report.PeriodLabel)}</strong>: tercatat <strong>{report.TotalTickets} tiket</strong> ({report.ClosedTickets} selesai / {completionPct}%), kepatuhan SLA <strong>{report.SlaCompliancePct}%</strong> ({onTimeCount} On Time, {overdueCount} Overdue), rata-rata selesai <strong>{report.AvgResolutionHours} jam</strong>.
+            </div>
+          </td>
+        </tr>
+      </table>
+
+      <table width="100%" cellpadding="0" cellspacing="0" style="margin-bottom:18px;">
+        <tr>
+          <td style="width:19%;background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:10px;text-align:center;">
+            <div style="font-size:10px;color:#64748b;">Total Tiket</div>
+            <div style="font-size:20px;font-weight:700;color:#0f172a;">{report.TotalTickets}</div>
+          </td>
+          <td style="width:1.25%;"></td>
+          <td style="width:19%;background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:10px;text-align:center;">
+            <div style="font-size:10px;color:#64748b;">Selesai</div>
+            <div style="font-size:20px;font-weight:700;color:#15803d;">{report.ClosedTickets}</div>
+          </td>
+          <td style="width:1.25%;"></td>
+          <td style="width:19%;background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:10px;text-align:center;">
+            <div style="font-size:10px;color:#64748b;">Proses</div>
+            <div style="font-size:20px;font-weight:700;color:#1d4ed8;">{report.OpenTickets}</div>
+          </td>
+          <td style="width:1.25%;"></td>
+          <td style="width:19%;background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:10px;text-align:center;">
+            <div style="font-size:10px;color:#64748b;">SLA</div>
+            <div style="font-size:20px;font-weight:700;color:#2563eb;">{report.SlaCompliancePct}%</div>
+          </td>
+          <td style="width:1.25%;"></td>
+          <td style="width:19%;background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:10px;text-align:center;">
+            <div style="font-size:10px;color:#64748b;">Rata-rata</div>
+            <div style="font-size:20px;font-weight:700;color:#0f172a;">{report.AvgResolutionHours}j</div>
+          </td>
+        </tr>
+      </table>
+
+      {(string.IsNullOrEmpty(catBarsHtml) ? "" : $"""
+        <div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:12px;padding:12px 14px;margin-bottom:18px;">
+          <div style="font-size:11px;font-weight:700;color:#475569;text-transform:uppercase;margin-bottom:10px;">Ringkasan per Modul / Kategori</div>
+          {catBarsHtml}
+        </div>
+      """)}
+
+      <table width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse;border:1px solid #e2e8f0;border-radius:10px;overflow:hidden;">
+        <thead>
+          <tr style="background:#f1f5f9;text-align:left;font-size:10px;color:#475569;text-transform:uppercase;">
+            <th style="padding:8px;">Key</th><th style="padding:8px;">Judul Issue</th><th style="padding:8px;">Modul</th><th style="padding:8px;">Prioritas</th><th style="padding:8px;">Status</th><th style="padding:8px;">Masuk</th><th style="padding:8px;">SLA</th>
+          </tr>
+        </thead>
+        <tbody>{(string.IsNullOrEmpty(rowsHtml) ? "<tr><td colspan='7' style='padding:12px;text-align:center;font-size:12px;color:#64748b;'>Tidak ada tiket pada periode ini.</td></tr>" : rowsHtml)}</tbody>
+      </table>
+      <p style="margin:14px 0 0;font-size:12px;color:#475569;">
+        Terlampir juga file <strong>PDF</strong> dan <strong>Excel (CSV)</strong> laporan resmi pada email ini.
+      </p>
+    """, maxWidth: 780);
+
+    var pdfBytes = GenerateMonthlyReportPdf(report);
+    var csvBytes = GenerateMonthlyReportCsv(report);
+    var attachments = new (string FileName, string ContentType, byte[] Data)[]
+    {
+        ($"Laporan_{report.ProjectCode}_{report.Period}.pdf", "application/pdf", pdfBytes),
+        ($"Laporan_{report.ProjectCode}_{report.Period}.csv", "text/csv", csvBytes)
+    };
+
+    var plain = $"Laporan Bulanan eProperty Support Desk\nProject: {report.ProjectName} ({report.ProjectCode})\nPeriode: {report.PeriodLabel}\nTotal: {report.TotalTickets} | Selesai: {report.ClosedTickets} | Proses: {report.OpenTickets} | SLA: {report.SlaCompliancePct}%\n\nFile PDF & CSV terlampir.";
+    var (ok, msg) = await SendSmtpEmailAsync(db, GetActorName(u), req.ToEmail.Trim(), $"[eProperty Support Desk] Laporan Bulanan {report.ProjectName} - {report.PeriodLabel}", plain, requireEnabled: true, htmlBody: html, attachments: attachments);
+    return ok ? Results.Ok(new { message = $"Report bulanan + lampiran PDF & CSV terkirim ke {req.ToEmail.Trim()}" }) : Results.BadRequest(new { message = msg });
+}).RequireAuthorization();
+
+app.MapPost("/api/v1/reports/monthly/send-wa", async (SendReportWaReq req, ClaimsPrincipal u, TicketDbContext db) =>
+{
+    var access = await GetAccessAsync(u, db);
+    if (access.IsClientScope || !access.Has("report.send")) return Results.Forbid();
+    if (string.IsNullOrWhiteSpace(req.ToNumber)) return Results.BadRequest(new { message = "Nomor WhatsApp tujuan wajib diisi." });
+
+    var report = await BuildMonthlyReportAsync(db, req.ClientId, req.Month);
+    if (report == null) return Results.NotFound(new { message = "Project tidak ditemukan." });
+
+    var dict = await db.SystemSettings.AsNoTracking().ToDictionaryAsync(x => x.Key, x => x.Value);
+    if (dict.GetValueOrDefault("WaEnabled", "false") != "true")
+        return Results.BadRequest(new { message = "WhatsApp Gateway belum diaktifkan di Konfigurasi." });
+    var url = dict.GetValueOrDefault("WaBaseUrl", "");
+    if (string.IsNullOrWhiteSpace(url))
+        return Results.BadRequest(new { message = "Endpoint URL WA Gateway belum diisi." });
+
+    var topCats = string.Join("\n", report.ByCategory.Take(5).Select(c => $"- {c.Name}: {c.Count} tiket"));
+    var waText = $"*Laporan Bulanan eProperty Support Desk*\nProject: *{report.ProjectName}* ({report.ProjectCode})\nPeriode: *{report.PeriodLabel}*\n\n• Total Tiket: *{report.TotalTickets}*\n• Selesai: *{report.ClosedTickets}*\n• Dalam Proses: *{report.OpenTickets}*\n• Kepatuhan SLA: *{report.SlaCompliancePct}%*\n• Rata-rata Selesai: *{report.AvgResolutionHours} jam*"
+        + (string.IsNullOrEmpty(topCats) ? "" : $"\n\n*Ringkasan Modul:*\n{topCats}");
+
+    try
+    {
+        using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(10) };
+        var token = dict.GetValueOrDefault("WaApiKey", "");
+        if (!string.IsNullOrWhiteSpace(token)) http.DefaultRequestHeaders.TryAddWithoutValidation("Authorization", token);
+        var payload = new { target = req.ToNumber.Trim(), phone = req.ToNumber.Trim(), sender = dict.GetValueOrDefault("WaSenderNumber", ""), message = waText };
+        var res = await http.PostAsJsonAsync(url, payload);
+        var body = await res.Content.ReadAsStringAsync();
+        if (!res.IsSuccessStatusCode)
+        {
+            await AddLogAsync(db, "WhatsApp", "Error", GetActorName(u), req.ToNumber.Trim(), $"Gagal kirim report WA HTTP {(int)res.StatusCode}: {body}");
+            return Results.BadRequest(new { message = $"Gateway merespons HTTP {(int)res.StatusCode}: {body}" });
+        }
+        await AddLogAsync(db, "WhatsApp", "Success", GetActorName(u), req.ToNumber.Trim(), $"Report {report.ProjectCode} ({report.Period}) terkirim — {body}");
+        return Results.Ok(new { message = $"Report bulanan terkirim ke WhatsApp {req.ToNumber.Trim()}" });
+    }
+    catch (Exception ex)
+    {
+        await AddLogAsync(db, "WhatsApp", "Error", GetActorName(u), req.ToNumber.Trim(), $"Gagal kirim report WA: {ex.Message}");
+        return Results.BadRequest(new { message = $"Gagal menghubungi WA Gateway: {ex.Message}" });
+    }
+}).RequireAuthorization();
+
+// --- BACKUP MONITOR & AGENT CONTROL ---
+app.MapPost("/api/v1/backup-agents/heartbeat", async (BackupHeartbeatReq req, HttpRequest http, TicketDbContext db) =>
+{
+    var apiKey = http.Headers["X-Api-Key"].FirstOrDefault()?.Trim();
+    if (string.IsNullOrWhiteSpace(apiKey)) return Results.Unauthorized();
+
+    var node = await db.BackupNodes.FirstOrDefaultAsync(n => n.ApiKey == apiKey);
+    if (node == null) return Results.Unauthorized();
+
+    node.ServerName = string.IsNullOrWhiteSpace(req.ServerName) ? node.ServerName : req.ServerName.Trim();
+    node.AgentVersion = req.TuxArchVersion?.Trim() ?? "";
+    node.DriveFreeSpaceGb = req.DriveFreeSpaceGB;
+    node.DriveTotalSpaceGb = req.DriveTotalSpaceGB;
+    node.LastBackupStatus = string.IsNullOrWhiteSpace(req.LastBackupStatus) ? "Ready" : req.LastBackupStatus.Trim();
+    node.LastBackupTimeUtc = req.LastBackupTime.HasValue ? new DateTimeOffset(req.LastBackupTime.Value) : DateTimeOffset.UtcNow;
+    node.LastErrorMessage = req.ErrorMessage ?? "";
+    node.LastHeartbeatUtc = DateTimeOffset.UtcNow;
+    node.UpdatedAtUtc = DateTimeOffset.UtcNow;
+
+    if (req.Logs != null && req.Logs.Count > 0)
+    {
+        foreach (var l in req.Logs)
+        {
+            db.BackupLogs.Add(new BackupAgentLog
+            {
+                NodeId = node.Id,
+                DatabaseName = l.DatabaseName ?? "",
+                Status = l.Status ?? "",
+                BackupType = l.BackupType ?? "",
+                StartTimeUtc = new DateTimeOffset(l.StartTime),
+                DurationSec = l.DurationSec,
+                FileSizeBytes = l.FileSizeBytes,
+                ErrorMessage = l.ErrorMessage ?? ""
+            });
+            if (string.Equals(l.Status, "Failed", StringComparison.OrdinalIgnoreCase))
+            {
+                db.SystemLogs.Add(new SystemLog
+                {
+                    Category = "Backup",
+                    Level = "Error",
+                    ActorName = node.ServerName,
+                    Target = l.DatabaseName ?? "Database",
+                    Message = $"Backup {l.BackupType} gagal: {l.ErrorMessage}"
+                });
+            }
+        }
+    }
+
+    var pendingCmds = await db.BackupCommands
+        .Where(c => c.NodeId == node.Id && c.Status == "Pending")
+        .OrderBy(c => c.CreatedAtUtc)
+        .ToListAsync();
+
+    foreach (var cmd in pendingCmds)
+    {
+        cmd.Status = "Dispatched";
+        cmd.ExecutedAtUtc = DateTimeOffset.UtcNow;
+    }
+
+    await db.SaveChangesAsync();
+
+    return Results.Ok(new
+    {
+        ok = true,
+        pendingCommands = pendingCmds.Select(c => new { c.Id, c.CommandType })
+    });
+}).AllowAnonymous();
+
+app.MapPost("/api/v1/backup-agents/commands/{cmdId:guid}/ack", async (Guid cmdId, BackupCmdAckReq req, HttpRequest http, TicketDbContext db) =>
+{
+    var apiKey = http.Headers["X-Api-Key"].FirstOrDefault()?.Trim();
+    if (string.IsNullOrWhiteSpace(apiKey)) return Results.Unauthorized();
+    var node = await db.BackupNodes.AsNoTracking().FirstOrDefaultAsync(n => n.ApiKey == apiKey);
+    if (node == null) return Results.Unauthorized();
+
+    var cmd = await db.BackupCommands.FirstOrDefaultAsync(c => c.Id == cmdId && c.NodeId == node.Id);
+    if (cmd == null) return Results.NotFound();
+
+    cmd.Status = req.Success ? "Completed" : "Failed";
+    cmd.ResultMessage = req.Message ?? "";
+    cmd.ExecutedAtUtc = DateTimeOffset.UtcNow;
+    await db.SaveChangesAsync();
+
+    await AddLogAsync(db, "Backup", req.Success ? "Success" : "Error", node.ServerName, cmd.CommandType,
+        string.IsNullOrWhiteSpace(req.Message) ? $"Perintah {cmd.CommandType} selesai ({cmd.Status})" : req.Message);
+    return Results.Ok();
+}).AllowAnonymous();
+
+app.MapGet("/api/v1/backup-agents", async (ClaimsPrincipal u, TicketDbContext db) =>
+{
+    var access = await GetAccessAsync(u, db);
+    if (access.IsClientScope || !access.Has("backup.view")) return Results.Forbid();
+
+    var nodes = await db.BackupNodes.AsNoTracking().OrderBy(n => n.ServerName).ToListAsync();
+    var clients = await db.Clients.AsNoTracking().ToDictionaryAsync(c => c.Id);
+    var nodeIds = nodes.Select(n => n.Id).ToList();
+
+    var logs = await db.BackupLogs.AsNoTracking()
+        .Where(l => nodeIds.Contains(l.NodeId))
+        .OrderByDescending(l => l.StartTimeUtc)
+        .Take(200)
+        .ToListAsync();
+
+    var cmds = await db.BackupCommands.AsNoTracking()
+        .Where(c => nodeIds.Contains(c.NodeId))
+        .OrderByDescending(c => c.CreatedAtUtc)
+        .Take(100)
+        .ToListAsync();
+
+    var now = DateTimeOffset.UtcNow;
+    return Results.Ok(nodes.Select(n =>
+    {
+        clients.TryGetValue(n.ClientId ?? Guid.Empty, out var cl);
+        var isOnline = n.LastHeartbeatUtc.HasValue && (now - n.LastHeartbeatUtc.Value).TotalMinutes <= 30;
+        return new
+        {
+            n.Id,
+            n.ClientId,
+            projectName = cl?.Name ?? "Internal / Unassigned",
+            projectCode = cl?.Code ?? "-",
+            n.ServerName,
+            n.ApiKey,
+            n.AgentVersion,
+            n.DriveFreeSpaceGb,
+            n.DriveTotalSpaceGb,
+            n.LastBackupStatus,
+            n.LastBackupTimeUtc,
+            n.LastErrorMessage,
+            n.LastHeartbeatUtc,
+            isOnline,
+            recentLogs = logs.Where(l => l.NodeId == n.Id).Take(12),
+            recentCommands = cmds.Where(c => c.NodeId == n.Id).Take(5)
+        };
+    }));
+}).RequireAuthorization();
+
+app.MapPost("/api/v1/backup-agents", async (CreateBackupNodeReq req, ClaimsPrincipal u, TicketDbContext db) =>
+{
+    var access = await GetAccessAsync(u, db);
+    if (access.IsClientScope || !access.Has("backup.control")) return Results.Forbid();
+    if (string.IsNullOrWhiteSpace(req.ServerName)) return Results.BadRequest(new { message = "Nama server wajib diisi." });
+
+    var node = new BackupAgentNode
+    {
+        ClientId = req.ClientId,
+        ServerName = req.ServerName.Trim(),
+        ApiKey = "ebk_" + Convert.ToHexString(RandomNumberGenerator.GetBytes(16)).ToLowerInvariant()
+    };
+    db.BackupNodes.Add(node);
+    await db.SaveChangesAsync();
+    await AddLogAsync(db, "Backup", "Info", GetActorName(u), node.ServerName, "Node Backup Agent baru didaftarkan");
+    return Results.Ok(node);
+}).RequireAuthorization();
+
+app.MapDelete("/api/v1/backup-agents/{id:guid}", async (Guid id, ClaimsPrincipal u, TicketDbContext db) =>
+{
+    var access = await GetAccessAsync(u, db);
+    if (access.IsClientScope || !access.Has("backup.control")) return Results.Forbid();
+    var node = await db.BackupNodes.FirstOrDefaultAsync(n => n.Id == id);
+    if (node == null) return Results.NotFound();
+    node.IsDeleted = true;
+    await db.SaveChangesAsync();
+    await AddLogAsync(db, "Backup", "Info", GetActorName(u), node.ServerName, "Node Backup Agent dihapus");
+    return Results.Ok();
+}).RequireAuthorization();
+
+app.MapPost("/api/v1/backup-agents/{id:guid}/commands", async (Guid id, QueueBackupCmdReq req, ClaimsPrincipal u, TicketDbContext db) =>
+{
+    var access = await GetAccessAsync(u, db);
+    if (access.IsClientScope || !access.Has("backup.control")) return Results.Forbid();
+    var node = await db.BackupNodes.FirstOrDefaultAsync(n => n.Id == id);
+    if (node == null) return Results.NotFound();
+    if (req.CommandType is not ("RunBackup" or "SelfUpdate"))
+        return Results.BadRequest(new { message = "CommandType harus RunBackup atau SelfUpdate." });
+
+    var cmd = new BackupAgentCommand
+    {
+        NodeId = id,
+        CommandType = req.CommandType,
+        Status = "Pending",
+        CreatedByName = GetActorName(u)
+    };
+    db.BackupCommands.Add(cmd);
+    await db.SaveChangesAsync();
+    await AddLogAsync(db, "Backup", "Info", GetActorName(u), node.ServerName, $"Perintah {req.CommandType} ditambahkan ke antrean agent");
+    return Results.Ok(cmd);
+}).RequireAuthorization();
+
 app.MapFallbackToFile("index.html");
 
 app.Run();
 
+public sealed record PublicUrlReq(string? PublicBaseUrl);
+public sealed record BackupHeartbeatLogDto(string? DatabaseName, string? Status, string? BackupType, DateTime StartTime, int DurationSec, long FileSizeBytes, string? ErrorMessage);
+public sealed record BackupHeartbeatReq(string? ServerName, double DriveFreeSpaceGB, double DriveTotalSpaceGB, string? LastBackupStatus, DateTime? LastBackupTime, string? ErrorMessage, string? TuxArchVersion, List<BackupHeartbeatLogDto>? Logs);
+public sealed record BackupCmdAckReq(bool Success, string? Message);
+public sealed record CreateBackupNodeReq(Guid? ClientId, string ServerName);
+public sealed record QueueBackupCmdReq(string CommandType);
+public sealed record SendReportEmailReq(Guid ClientId, string Month, string ToEmail);
+public sealed record SendReportWaReq(Guid ClientId, string Month, string ToNumber);
+public sealed record NameCount(string Name, int Count);
+public sealed record MonthlyReportRow(
+    string TicketKey,
+    string Title,
+    string CategoryName,
+    string PriorityName,
+    string PriorityColor,
+    string StageName,
+    string StageColor,
+    bool IsClosed,
+    bool IsCanceled,
+    string AssigneeName,
+    string ReporterName,
+    DateTimeOffset CreatedAtUtc,
+    DateTimeOffset? ResolvedAtUtc,
+    string SlaStatus);
+public sealed record MonthlyReportResult(
+    Guid ProjectId,
+    string ProjectCode,
+    string ProjectName,
+    List<ProjectPic> Pics,
+    string Period,
+    string PeriodLabel,
+    int TotalTickets,
+    int ClosedTickets,
+    int OpenTickets,
+    int CanceledTickets,
+    double SlaCompliancePct,
+    double AvgResolutionHours,
+    List<NameCount> ByCategory,
+    List<MonthlyReportRow> Rows);
 public sealed record LoginReq(string Username, string Password, string? TotpCode = null);
 public sealed record ActivateAccountReq(string Token, string? NewPassword, string TotpCode);
 public sealed record TotpVerifyReq(string TotpCode);
