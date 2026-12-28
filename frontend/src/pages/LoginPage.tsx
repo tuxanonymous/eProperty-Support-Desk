@@ -1,7 +1,6 @@
 import { useState } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { ShieldCheck } from 'lucide-react'
-import { BrandMonogram } from '@/shared/components/BrandMonogram'
 
 export default function LoginPage() {
   const qc = useQueryClient()
@@ -37,12 +36,9 @@ export default function LoginPage() {
   return (
     <div className="flex min-h-screen items-center justify-center bg-[var(--surface)] p-4">
       <div className="w-full max-w-md rounded-2xl border border-[var(--border)] bg-[var(--card)] p-8 shadow-sm">
-        <div className="mb-6 flex items-center gap-3">
-          <BrandMonogram size={42} />
-          <div>
-            <h1 className="text-xl font-bold tracking-tight">eProperty Support Desk</h1>
-            <p className="text-xs text-[var(--muted-foreground)]">Support Ticketing &amp; Client Portal</p>
-          </div>
+        <div className="mb-6 space-y-1">
+          <img src="/logo-eproperty-dark.png" alt="eProperty" className="h-8 w-auto object-contain" />
+          <p className="text-xs font-medium text-[var(--muted-foreground)]">Support Desk · Ticketing &amp; Client Portal</p>
         </div>
 
         <form

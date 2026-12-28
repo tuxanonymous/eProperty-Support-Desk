@@ -2247,16 +2247,15 @@ static byte[] GenerateMonthlyReportPdf(MonthlyReportResult report)
             {
                 col.Item().PaddingBottom(10).BorderBottom(1.5f).BorderColor("#e2e8f0").Row(row =>
                 {
-                    row.RelativeItem().Row(left =>
+                    var darkLogoPath = Path.Combine(AppContext.BaseDirectory, "wwwroot", "logo-eproperty-dark.png");
+                    row.RelativeItem().Column(t =>
                     {
-                        left.ConstantItem(38).Height(38).Svg(logoSvg);
-                        left.ConstantItem(10);
-                        left.RelativeItem().Column(t =>
-                        {
-                            t.Item().Text("EPROPERTY SUPPORT DESK").FontSize(7.5f).Bold().FontColor("#2563eb");
-                            t.Item().Text("Laporan Layanan Support Bulanan").FontSize(14).Bold().FontColor("#0f172a");
-                            t.Item().Text("Service Level & Issue Resolution Report").FontSize(8).FontColor("#64748b");
-                        });
+                        if (File.Exists(darkLogoPath))
+                            t.Item().Height(22).Image(darkLogoPath).FitHeight();
+                        else
+                            t.Item().Text("EPROPERTY SUPPORT DESK").FontSize(8).Bold().FontColor("#2563eb");
+                        t.Item().PaddingTop(3).Text("Laporan Layanan Support Bulanan").FontSize(14).Bold().FontColor("#0f172a");
+                        t.Item().Text("eProperty Support Desk · Service Level & Issue Resolution Report").FontSize(8).FontColor("#64748b");
                     });
                     row.ConstantItem(145).Border(1).BorderColor("#e2e8f0").Background("#f8fafc").Padding(8).AlignRight().Column(right =>
                     {

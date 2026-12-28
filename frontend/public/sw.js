@@ -1,5 +1,5 @@
-const CACHE_NAME = 'eproperty-support-v1';
-const STATIC_ASSETS = ['/manifest.webmanifest', '/icon-192.png', '/icon-512.png', '/icon.svg'];
+const CACHE_NAME = 'eproperty-support-v2';
+const STATIC_ASSETS = ['/manifest.webmanifest', '/favicon.png', '/icon-192.png', '/icon-512.png'];
 
 self.addEventListener('install', (event) => {
   event.waitUntil(

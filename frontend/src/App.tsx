@@ -145,12 +145,15 @@ export default function App() {
   const renderSidebar = (isMobile = false) => (
     <div className="flex h-full flex-col bg-[var(--brand-dark)] text-[var(--brand-soft-text)]">
       <div className="flex h-16 items-center justify-between border-b border-white/10 px-4">
-        <div className="flex items-center gap-3 min-w-0">
-          <BrandMonogram size={34} />
-          {(!collapsed || isMobile) && (
-            <div className="min-w-0">
-              <div className="truncate text-sm font-bold text-white">eProperty</div>
-              <div className="truncate text-[11px] text-[var(--brand-sky)]">Support Desk</div>
+        <div className="flex min-w-0 flex-1 items-center gap-3">
+          {(!collapsed || isMobile) ? (
+            <div className="min-w-0 py-1">
+              <img src="/logo-eproperty-white.png" alt="eProperty" className="h-[26px] w-auto object-contain" />
+              <div className="mt-0.5 truncate text-[11px] font-medium tracking-wide text-[var(--brand-sky)]">Support Desk</div>
+            </div>
+          ) : (
+            <div className="mx-auto">
+              <BrandMonogram size={34} />
             </div>
           )}
         </div>

@@ -4,7 +4,6 @@ import { Link, useSearchParams } from 'react-router-dom'
 import { QRCodeSVG } from 'qrcode.react'
 import { Check, CheckCircle2, Copy, ShieldCheck, X } from 'lucide-react'
 import { toast } from 'sonner'
-import { BrandMonogram } from '@/shared/components/BrandMonogram'
 import { evaluatePassword } from '@/shared/lib/passwordPolicy'
 
 interface ActivateInfo {
@@ -73,12 +72,10 @@ export default function ActivatePage() {
   return (
     <div className="flex min-h-screen items-center justify-center bg-[var(--surface)] p-4">
       <div className="w-full max-w-lg rounded-2xl border border-[var(--border)] bg-[var(--card)] p-8 shadow-sm">
-        <div className="mb-6 flex items-center gap-3">
-          <BrandMonogram size={40} />
-          <div>
-            <h1 className="text-lg font-bold tracking-tight">Aktivasi Akun &amp; Setup MFA</h1>
-            <p className="text-xs text-[var(--muted-foreground)]">eProperty Support Desk</p>
-          </div>
+        <div className="mb-6 space-y-1">
+          <img src="/logo-eproperty-dark.png" alt="eProperty" className="h-8 w-auto object-contain" />
+          <h1 className="pt-1 text-base font-bold tracking-tight">Aktivasi Akun &amp; Setup MFA</h1>
+          <p className="text-xs text-[var(--muted-foreground)]">eProperty Support Desk</p>
         </div>
 
         {!token ? (

@@ -1,12 +1,6 @@
 <svg width="38" height="38" viewBox="0 0 38 38" fill="none" xmlns="http://www.w3.org/2000/svg">
   <rect width="38" height="38" rx="10" fill="#132B5E" stroke="#3B82F6" stroke-opacity="0.45" />
-  <path d="M9 28V15.5L16.5 11V28H9Z" fill="#93C5FD" />
-  <path d="M18.5 28V9.5L29 14V28H18.5Z" fill="#60A5FA" />
-  <rect x="11.5" y="17.5" width="2.5" height="2.5" rx="0.5" fill="#132B5E" />
-  <rect x="11.5" y="21.5" width="2.5" height="2.5" rx="0.5" fill="#132B5E" />
-  <rect x="21" y="15" width="2.5" height="2.5" rx="0.5" fill="#132B5E" />
-  <rect x="24.8" y="15" width="2.5" height="2.5" rx="0.5" fill="#132B5E" />
-  <rect x="21" y="19.5" width="2.5" height="2.5" rx="0.5" fill="#132B5E" />
-  <rect x="24.8" y="19.5" width="2.5" height="2.5" rx="0.5" fill="#132B5E" />
-  <circle cx="28" cy="10.5" r="4.5" fill="#FDE68A" stroke="#132B5E" stroke-width="1.5" />
+  <path d="M19 7L29 12.8V24.2L19 30L9 24.2V12.8L19 7Z" stroke="#FFFFFF" stroke-width="2.4" stroke-linejoin="round" />
+  <path d="M19 11.5L25.2 15V22L19 25.5L12.8 22V15L19 11.5Z" stroke="#93C5FD" stroke-width="2" stroke-linejoin="round" />
+  <circle cx="19" cy="18.5" r="2.2" fill="#FFFFFF" />
 </svg>

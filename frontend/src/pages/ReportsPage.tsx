@@ -15,7 +15,6 @@ import {
   XAxis,
   YAxis,
 } from 'recharts'
-import { BrandMonogram } from '@/shared/components/BrandMonogram'
 import { FormModal } from '@/shared/components/FormModal'
 import { SearchableSelect } from '@/shared/components/SearchableSelect'
 import type { AuthUser, ClientOrg, ProjectPic } from '@/types'
@@ -311,13 +310,10 @@ export default function ReportsPage({ user }: { user: AuthUser }) {
         <div className="space-y-6 rounded-2xl border border-[var(--border)] bg-[var(--card)] p-6 shadow-xs md:p-8 print:border-0 print:p-0 print:shadow-none">
           {/* Letterhead / Kop Laporan */}
           <div className="flex flex-wrap items-start justify-between gap-4 border-b-2 border-slate-900/10 pb-5">
-            <div className="flex items-center gap-3.5">
-              <BrandMonogram size={44} />
-              <div>
-                <div className="text-[11px] font-bold uppercase tracking-wider text-[var(--primary)]">eProperty Support Desk</div>
-                <h2 className="text-xl font-bold tracking-tight text-slate-900">Laporan Layanan Support Bulanan</h2>
-                <div className="text-xs text-[var(--muted-foreground)]">Service Level &amp; Issue Resolution Report</div>
-              </div>
+            <div className="space-y-1">
+              <img src="/logo-eproperty-dark.png" alt="eProperty" className="h-7 w-auto object-contain" />
+              <h2 className="pt-0.5 text-xl font-bold tracking-tight text-slate-900">Laporan Layanan Support Bulanan</h2>
+              <div className="text-xs text-[var(--muted-foreground)]">eProperty Support Desk · Service Level &amp; Issue Resolution Report</div>
             </div>
             <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] px-4 py-2.5 text-right text-xs">
               <div className="font-mono text-[11px] font-semibold text-[var(--primary)]">{docNumber}</div>
