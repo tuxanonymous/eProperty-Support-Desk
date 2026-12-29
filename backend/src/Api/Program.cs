@@ -182,10 +182,10 @@ static string BuildActivationEmailHtml(string fullName, string username, string 
     var safeUser = System.Net.WebUtility.HtmlEncode(username);
     var safeRole = System.Net.WebUtility.HtmlEncode(role);
     var safeUrl = System.Net.WebUtility.HtmlEncode(activateUrl);
-    return BuildEmailShellHtml("Aktivasi Akun & Setup MFA", "Keamanan Akun", $$"""
+    return BuildEmailShellHtml("Aktivasi Akun", "Konfirmasi Email", $$"""
       <p style="margin:0 0 14px;font-size:15px;line-height:1.6;">Halo <strong>{{safeName}}</strong>,</p>
       <p style="margin:0 0 18px;font-size:14px;line-height:1.6;color:#334155;">
-        Akun Anda di <strong>eProperty Support Desk</strong> telah dibuat. Silakan konfirmasi alamat email Anda dan aktifkan <strong>MFA (Authenticator App)</strong> agar dapat login dengan aman.
+        Akun Anda di <strong>eProperty Support Desk</strong> telah dibuat. Silakan konfirmasi alamat email Anda (Anda juga dapat mengaktifkan <strong>MFA</strong> secara opsional) agar dapat login.
       </p>
       <table width="100%" cellpadding="0" cellspacing="0" style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:12px;margin-bottom:22px;">
         <tr>
@@ -200,7 +200,7 @@ static string BuildActivationEmailHtml(string fullName, string username, string 
         <tr>
           <td style="background:#2563eb;border-radius:10px;">
             <a href="{{safeUrl}}" style="display:inline-block;padding:12px 24px;font-size:14px;font-weight:600;color:#ffffff;text-decoration:none;">
-              Konfirmasi Email &amp; Setup MFA
+              Konfirmasi &amp; Aktivasi Akun
             </a>
           </td>
         </tr>
@@ -383,11 +383,14 @@ app.MapPost("/api/v1/auth/activate", async (ActivateAccountReq req, TicketDbCont
     if (user == null || !user.EmailConfirmExpiresUtc.HasValue || user.EmailConfirmExpiresUtc.Value < DateTimeOffset.UtcNow)
         return Results.BadRequest(new { message = "Link aktivasi tidak valid atau sudah kedaluwarsa." });
 
-    if (string.IsNullOrWhiteSpace(user.MfaSecret))
-        return Results.BadRequest(new { message = "Secret MFA belum dibuat. Muat ulang halaman aktivasi." });
+    if (req.EnableMfa)
+    {
+        if (string.IsNullOrWhiteSpace(user.MfaSecret))
+            return Results.BadRequest(new { message = "Secret MFA belum dibuat. Muat ulang halaman aktivasi." });
 
-    if (!VerifyTotp(user.MfaSecret, req.TotpCode))
-        return Results.BadRequest(new { message = "Kode 6 digit Authenticator tidak valid. Pastikan waktu perangkat sinkron." });
+        if (!VerifyTotp(user.MfaSecret, req.TotpCode ?? ""))
+            return Results.BadRequest(new { message = "Kode 6 digit Authenticator tidak valid. Pastikan waktu perangkat sinkron." });
+    }
 
     if (!string.IsNullOrWhiteSpace(req.NewPassword))
     {
@@ -399,12 +402,20 @@ app.MapPost("/api/v1/auth/activate", async (ActivateAccountReq req, TicketDbCont
     user.EmailConfirmed = true;
     user.EmailConfirmToken = null;
     user.EmailConfirmExpiresUtc = null;
-    user.MfaEnabled = true;
+    user.MfaEnabled = req.EnableMfa;
+    if (!req.EnableMfa) user.MfaSecret = null;
     user.UpdatedAtUtc = DateTimeOffset.UtcNow;
     await db.SaveChangesAsync();
 
-    await AddLogAsync(db, "Auth", "Success", user.FullName, user.Username, "Email dikonfirmasi dan MFA TOTP diaktifkan");
-    return Results.Ok(new { message = "Akun berhasil dikonfirmasi dan MFA aktif! Silakan login." });
+    var logMsg = req.EnableMfa ? "Email dikonfirmasi dan MFA TOTP diaktifkan" : "Email dikonfirmasi (tanpa MFA)";
+    await AddLogAsync(db, "Auth", "Success", user.FullName, user.Username, logMsg);
+    return Results.Ok(new
+    {
+        message = req.EnableMfa
+            ? "Akun berhasil dikonfirmasi dan MFA aktif! Silakan login."
+            : "Email berhasil dikonfirmasi! Silakan login.",
+        mfaEnabled = user.MfaEnabled
+    });
 }).AllowAnonymous();
 
 app.MapPost("/api/v1/auth/mfa/setup", async (ClaimsPrincipal principal, TicketDbContext db) =>
@@ -2849,7 +2860,7 @@ public sealed record MonthlyReportResult(
     List<NameCount> ByCategory,
     List<MonthlyReportRow> Rows);
 public sealed record LoginReq(string Username, string Password, string? TotpCode = null);
-public sealed record ActivateAccountReq(string Token, string? NewPassword, string TotpCode);
+public sealed record ActivateAccountReq(string Token, string? NewPassword, string? TotpCode = null, bool EnableMfa = false);
 public sealed record TotpVerifyReq(string TotpCode);
 public sealed record StageReq(string Name, string? Description, string ColorHex, int SortOrder, bool IsDefaultInbox, bool IsClosedStage);
 public sealed record PriorityReq(string Name, string ColorHex, int SlaHours);
